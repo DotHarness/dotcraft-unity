@@ -32,7 +32,7 @@ Non-goals:
 - Launching an Editor relies on Unity's command-line tool, which ships with Unity Hub
   3.22 and later. When it is unavailable, launching says that Unity Hub 3.22 or later is
   required.
-- The plugin requires DotCraft 0.15.1 or later. On an older DotCraft, launching says
+- The plugin requires DotCraft 0.16.0 or later. On an older DotCraft, launching says
   "Update DotCraft to use this".
 
 ## Launch button
