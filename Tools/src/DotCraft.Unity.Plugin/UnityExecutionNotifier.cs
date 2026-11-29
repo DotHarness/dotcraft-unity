@@ -1,15 +1,13 @@
 using System.Text;
 using DotCraft.Sessions;
-using Microsoft.Extensions.AI;
 
 namespace DotCraft.Unity;
 
-internal sealed class UnityExecutionNotifier(UnityAttachService service, IServiceProvider services)
+internal sealed class UnityExecutionNotifier(
+    UnityAttachService service,
+    UnityBackgroundTaskKind taskKind,
+    IBackgroundTaskNotifications notifications)
 {
-    private const string TriggerKind = "app";
-    private const string TriggerLabel = "Unity";
-    private const string DisplayText = "Unity execution finished";
-    private const int MaximumConsecutiveTurns = 3;
     private const int MaximumOutputChars = 4000;
 
     public async Task RunAsync(CancellationToken stopping)
@@ -19,67 +17,70 @@ internal sealed class UnityExecutionNotifier(UnityAttachService service, IServic
         {
             if (!service.HasPendingNotices) continue;
             foreach (var notice in await service.CollectFinishedExecutions(stopping))
-                await DeliverAsync(notice, stopping);
+                await DeliverAsync(notice, taskKind, notifications, stopping);
         }
     }
 
-    private async Task DeliverAsync(UnityExecutionNotice notice, CancellationToken cancellationToken)
+    internal static async Task DeliverAsync(
+        UnityExecutionNotice notice,
+        UnityBackgroundTaskKind taskKind,
+        IBackgroundTaskNotifications notifications,
+        CancellationToken cancellationToken)
     {
         try
         {
-            if (services.GetService(typeof(ISessionService)) is not ISessionService sessions) return;
-            var thread = await sessions.GetThreadAsync(notice.ThreadId, cancellationToken);
-            if (thread.Status != ThreadStatus.Active) return;
-
-            var modelText = ModelText(notice);
-            IList<AIContent> content = [new TextContent(modelText)];
-            var input = new SessionInputSnapshot
-            {
-                NativeInputParts = [new SessionInputPart { Type = "text", Text = DisplayText }],
-                MaterializedInputParts = [new SessionInputPart { Type = "text", Text = modelText }],
-                DisplayText = DisplayText
-            };
-            using var trigger = TurnTriggerScope.Set(new TurnTriggerInfo { Kind = TriggerKind, Label = TriggerLabel, RefId = notice.ExecutionId });
-
-            var activeTurn = thread.Turns.LastOrDefault(static turn =>
-                turn.Status is TurnStatus.Running or TurnStatus.WaitingApproval or TurnStatus.WaitingInput);
-            if (activeTurn is not null)
-            {
-                try
-                {
-                    await sessions.SteerTurnAsync(thread.Id, activeTurn.Id, content, null, cancellationToken, input);
-                    return;
-                }
-                catch (InvalidOperationException) { }
-            }
-            if (TrailingUnityTurns(thread) >= MaximumConsecutiveTurns) return;
-            await sessions.EnqueueTurnInputAsync(thread.Id, content, null, cancellationToken, input);
-            await sessions.TryStartNextQueuedTurnAsync(thread.Id, cancellationToken);
+            if (!taskKind.TryClaimNotification(notice.ExecutionId, out var latch))
+                return;
+            await notifications.NotifyBackgroundTaskEndedAsync(CreateEnding(notice, latch), cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { }
     }
 
-    private static int TrailingUnityTurns(SessionThread thread)
-    {
-        var count = 0;
-        for (var index = thread.Turns.Count - 1; index >= 0; index--)
-        {
-            if (thread.Turns[index].Input?.AsUserMessage is not { TriggerKind: TriggerKind, TriggerLabel: TriggerLabel }) break;
-            count++;
-        }
-        return count;
-    }
-
-    internal static string ModelText(UnityExecutionNotice notice)
+    internal static BackgroundTaskEnding CreateEnding(UnityExecutionNotice notice, BackgroundTaskLatch? latch = null)
     {
         var state = notice.Result["state"]?.GetValue<string>() ?? "unknown";
-        var text = new StringBuilder("<unity_execution_notification>\n");
-        text.Append("Background Unity execution ").Append(notice.ExecutionId).Append(" finished with state ").Append(state).Append(".\n");
-        if (notice.Result["result"] is { } result) text.Append("Result: ").Append(Bound(result.ToJsonString())).Append('\n');
-        if (notice.Result["errorCode"]?.GetValue<string>() is { } code) text.Append("Error code: ").Append(Bound(code)).Append('\n');
-        if (notice.Result["error"]?.GetValue<string>() is { } error) text.Append("Error: ").Append(Bound(error)).Append('\n');
-        return text.Append("</unity_execution_notification>").ToString();
+        var status = UnityBackgroundTaskKind.MapStatus(state);
+        var stoppedByUser = BackgroundTaskLatch.IsUserStop(status, latch);
+        var label = string.IsNullOrWhiteSpace(notice.Label) ? "Unity execution" : notice.Label;
+        var errorCode = notice.Result["errorCode"]?.GetValue<string>();
+
+        return new BackgroundTaskEnding
+        {
+            TaskId = notice.ExecutionId,
+            Kind = UnityBackgroundTaskKind.KindName,
+            OwnerThreadId = notice.ThreadId,
+            Label = label,
+            Status = status,
+            KindStatus = state,
+            Summary = BuildSummary(label, state, stoppedByUser, errorCode),
+            Result = BuildResult(notice),
+            NotificationId = $"unity:{notice.ExecutionId}",
+            StoppedByUser = stoppedByUser
+        };
+    }
+
+    private static string BuildSummary(string label, string state, bool stoppedByUser, string? errorCode) => state switch
+    {
+        "completed" => $"Unity execution \"{label}\" completed.",
+        "cancelled" when stoppedByUser => $"Unity execution stopped by the user: {label}.",
+        "cancelled" => $"Unity execution \"{label}\" was cancelled.",
+        "lost" => $"Unity execution \"{label}\" was lost (domain reload or editor disconnect).",
+        "failed" when !string.IsNullOrWhiteSpace(errorCode) => $"Unity execution \"{label}\" failed ({errorCode}).",
+        "failed" => $"Unity execution \"{label}\" failed.",
+        _ => $"Unity execution \"{label}\" ended with state {state}."
+    };
+
+    private static string? BuildResult(UnityExecutionNotice notice)
+    {
+        var text = new StringBuilder();
+        if (notice.Result["result"] is { } result)
+            text.Append("Result: ").Append(Bound(result.ToJsonString())).Append('\n');
+        if (notice.Result["errorCode"]?.GetValue<string>() is { } code)
+            text.Append("Error code: ").Append(Bound(code)).Append('\n');
+        if (notice.Result["error"]?.GetValue<string>() is { } error)
+            text.Append("Error: ").Append(Bound(error)).Append('\n');
+        return text.Length == 0 ? null : text.ToString().TrimEnd('\n');
     }
 
     private static string Bound(string value)

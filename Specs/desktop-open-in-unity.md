@@ -32,7 +32,7 @@ Non-goals:
 - Launching an Editor relies on Unity's command-line tool, which ships with Unity Hub
   3.22 and later. When it is unavailable, launching says that Unity Hub 3.22 or later is
   required.
-- The plugin requires DotCraft 0.8.6 or later. On an older DotCraft, launching says
+- The plugin requires DotCraft 0.15.1 or later. On an older DotCraft, launching says
   "Update DotCraft to use this".
 
 ## Launch button
@@ -54,6 +54,12 @@ that workspace. Conversations in other workspaces do not show it.
 - A project that is already open in a Unity Editor is never launched a second time.
   DotCraft shows "This project is already open in Unity" instead. A project whose Editor
   has exited, including after a crash, launches normally.
+
+## Background task presentation
+
+The Desktop module registers a background task presenter for `unity` through
+`host.backgroundTasks.register('unity', ...)`, supplying the Unity icon and localized
+English and Simplified Chinese labels for `task:unity` wake lines and `TaskStop` rows.
 
 ## Localization
 

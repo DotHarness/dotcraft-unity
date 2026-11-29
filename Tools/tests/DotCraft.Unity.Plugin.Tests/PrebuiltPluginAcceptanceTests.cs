@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DotCraft.Configuration;
 using DotCraft.Plugins;
+using DotCraft.Sessions;
 using DotCraft.Tools;
 using Xunit;
 using static DotCraft.Unity.Plugin.Tests.PluginHostFixture;
@@ -20,13 +21,16 @@ public sealed class PrebuiltPluginAcceptanceTests
         var id = PluginManifestParser.Load(source).Manifest!.Id;
         var deployer = new BuiltInPluginDeployer(
             Path.Combine(harness.Workspace, ".craft", "plugins"), [source], harness.Config.Plugins, harness.Root);
-        Assert.DoesNotContain(deployer.DeployPlugin(id), diagnostic =>
+        Assert.DoesNotContain(deployer.DeployPlugin(PluginIds.Key(id, null)), diagnostic =>
             diagnostic.Severity == PluginDiagnosticSeverity.Error);
 
         await using var host = harness.CreateHost();
         await host.StartAsync();
         await host.Coordinator.TrustAsync(id);
-        AssertState(ObservePlugin(host, id), PluginDotnetRuntimeState.Active);
+        AssertState(ObservePlugin(host, id), DotNetExtensionRuntimeState.Active);
+
+        var taskKind = Assert.Single(host.Contributions.Resolve<IBackgroundTaskKind>(), kind => kind.Kind == "unity");
+        Assert.Equal("unity_", taskKind.TaskIdPrefix);
 
         var snapshot = await BuildSnapshotAsync(host.ToolSource, 1);
         var registrations = snapshot.Registrations.Values.ToDictionary(
@@ -148,13 +152,13 @@ public sealed class PrebuiltPluginAcceptanceTests
         harness.Config.Plugins.DisableDefaultPluginRegistry = true;
         var pluginsRoot = Path.Combine(harness.Workspace, ".craft", "plugins");
         var bundled = new BuiltInPluginDeployer(pluginsRoot, [oldSource], harness.Config.Plugins, harness.Root);
-        Assert.DoesNotContain(bundled.DeployPlugin(id), d => d.Severity == PluginDiagnosticSeverity.Error);
+        Assert.DoesNotContain(bundled.DeployPlugin(PluginIds.Key(id, null)), d => d.Severity == PluginDiagnosticSeverity.Error);
         var oldFingerprint = BundleContents(harness.PluginRoot(id));
         await using (var oldHost = harness.CreateHost())
         {
             await oldHost.StartAsync();
             await oldHost.Coordinator.TrustAsync(id);
-            AssertState(ObservePlugin(oldHost, id), PluginDotnetRuntimeState.Active);
+            AssertState(ObservePlugin(oldHost, id), DotNetExtensionRuntimeState.Active);
         }
         harness.Config.Plugins.DisabledPlugins.Add(id);
         var settings = harness.SettingsPath;
@@ -166,19 +170,19 @@ public sealed class PrebuiltPluginAcceptanceTests
         sourceRemoved.Deploy();
         Assert.Equal(oldFingerprint, BundleContents(harness.PluginRoot(id)));
         var replacement = new BuiltInPluginDeployer(pluginsRoot, [source], harness.Config.Plugins, harness.Root);
-        Assert.DoesNotContain(replacement.DeployPlugin(id), d => d.Severity == PluginDiagnosticSeverity.Error);
+        Assert.DoesNotContain(replacement.DeployPlugin(PluginIds.Key(id, null)), d => d.Severity == PluginDiagnosticSeverity.Error);
         Assert.NotEqual(oldFingerprint, BundleContents(harness.PluginRoot(id)));
         Assert.Equal(savedSettings, File.ReadAllText(settings));
         Assert.Contains(id, harness.Config.Plugins.DisabledPlugins);
 
         await using var manager = harness.CreateHost();
         await manager.StartAsync();
-        Assert.NotEqual(PluginDotnetRuntimeState.Active, ObservePlugin(manager, id).State);
+        Assert.NotEqual(DotNetExtensionRuntimeState.Active, ObservePlugin(manager, id).State);
         await manager.Coordinator.SetEnabledAsync(id, true);
-        Assert.Equal(PluginDotnetTrustStatus.Modified, ObservePlugin(manager, id).TrustStatus);
+        Assert.Equal(DotNetExtensionTrustStatus.Modified, ObservePlugin(manager, id).TrustStatus);
         Assert.Empty(await manager.ToolSource.GetRegistrationsAsync(PlanningContext(1)));
         await manager.Coordinator.TrustAsync(id);
-        AssertState(ObservePlugin(manager, id), PluginDotnetRuntimeState.Active);
+        AssertState(ObservePlugin(manager, id), DotNetExtensionRuntimeState.Active);
         Assert.Single(manager.Coordinator.Snapshot.Plugins, p => p.PluginId == id);
         var registrations = await manager.ToolSource.GetRegistrationsAsync(PlanningContext(2));
         Assert.NotEmpty(registrations);
@@ -208,7 +212,7 @@ public sealed class PrebuiltPluginAcceptanceTests
         harness.Config.Plugins.PluginRegistries.Add(new AppConfig.PluginRegistryConfig { Url = registry });
         var deployer = new BuiltInPluginDeployer(Path.Combine(harness.Workspace, ".craft", "plugins"),
             [], harness.Config.Plugins, harness.Root);
-        var installed = deployer.DeployPlugin(id);
+        var installed = deployer.DeployPlugin(PluginIds.Key(id, "acceptance"));
         Assert.DoesNotContain(installed, d => d.Severity == PluginDiagnosticSeverity.Error);
         var fingerprint = BundleContents(harness.PluginRoot(id));
 
@@ -216,7 +220,7 @@ public sealed class PrebuiltPluginAcceptanceTests
         {
             await manager.StartAsync();
             await manager.Coordinator.TrustAsync(id);
-            AssertState(ObservePlugin(manager, id), PluginDotnetRuntimeState.Active);
+            AssertState(ObservePlugin(manager, id), DotNetExtensionRuntimeState.Active);
             var snapshot = await BuildSnapshotAsync(manager.ToolSource, 1);
             Assert.NotEmpty(snapshot.Registrations);
             if (Environment.GetEnvironmentVariable("DOTCRAFT_PREBUILT_READ_TOOL") is { Length: > 0 } tool)
@@ -253,7 +257,7 @@ public sealed class PrebuiltPluginAcceptanceTests
             await manager.Coordinator.SetEnabledAsync(id, false);
             Assert.Empty(await manager.ToolSource.GetRegistrationsAsync(PlanningContext(2)));
             await manager.Coordinator.SetEnabledAsync(id, true);
-            AssertState(ObservePlugin(manager, id), PluginDotnetRuntimeState.Active);
+            AssertState(ObservePlugin(manager, id), DotNetExtensionRuntimeState.Active);
         }
 
         harness.Config.Plugins.PluginRegistries.Clear();
@@ -265,8 +269,8 @@ public sealed class PrebuiltPluginAcceptanceTests
         Assert.NotEqual(fingerprint, BundleContents(harness.PluginRoot(id)));
         await using var untrusted = harness.CreateHost();
         await untrusted.StartAsync();
-        Assert.Equal(PluginDotnetTrustStatus.Modified, ObservePlugin(untrusted, id).TrustStatus);
-        Assert.NotEqual(PluginDotnetRuntimeState.Active, ObservePlugin(untrusted, id).State);
+        Assert.Equal(DotNetExtensionTrustStatus.Modified, ObservePlugin(untrusted, id).TrustStatus);
+        Assert.NotEqual(DotNetExtensionRuntimeState.Active, ObservePlugin(untrusted, id).State);
     }
 
     private static void CopyBundle(string source, string destination)

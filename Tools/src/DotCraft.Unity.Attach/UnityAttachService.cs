@@ -215,13 +215,25 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         JsonObject? args,
         bool runInBackground,
         int yieldTimeMs,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? label = null,
+        string? turnId = null,
+        string? callId = null)
     {
         var target = RequireTarget(threadId);
         await Connect(threadId, target.Pid, cancellationToken);
         var connection = Connection(target.Pid);
         var prepared = await BridgeClient.Prepare(connection, code, CacheRoot, new AttachAttempt(target.Pid));
-        var handle = new ExecutionHandle(threadId, target, prepared.Generation, connection);
+        var handle = new ExecutionHandle(
+            prepared.ExecutionId,
+            threadId,
+            target,
+            prepared.Generation,
+            connection,
+            turnId,
+            callId,
+            FormatExecutionLabel(label, code),
+            DateTimeOffset.UtcNow);
         PruneExecutions();
         if (executions.Count >= 4096) throw new UnityTargetException("UnityExecutionCapacity", "This client has too many unresolved executions.");
         executions[prepared.ExecutionId] = handle;
@@ -241,7 +253,12 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
                 {
                     initial = Unknown(prepared.ExecutionId, prepared.Generation);
                 }
-                if (!IsTerminal(initial)) handle.AwaitNotice();
+                if (!IsTerminal(initial))
+                {
+                    handle.MarkBackground();
+                    handle.AwaitNotice();
+                    BackgroundExecutionsChanged?.Invoke(threadId);
+                }
                 return RecordResult(prepared.ExecutionId, initial);
             }
 
@@ -282,7 +299,55 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         return result;
     }
 
+    public event Action<string>? BackgroundExecutionsChanged;
+
     public bool HasPendingNotices => executions.Values.Any(handle => handle.AwaitingNotice);
+
+    public IReadOnlyList<string> RunningBackgroundOwnerThreadIds() =>
+        executions.Values
+            .Where(static handle => handle.IsBackground && handle.EndedAt is null)
+            .Select(static handle => handle.ThreadId)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+    public IReadOnlyList<UnityExecutionRecord> ListBackgroundExecutions(string threadId)
+    {
+        PruneExecutions();
+        return executions.Values
+            .Where(handle => handle.IsBackground && string.Equals(handle.ThreadId, threadId, StringComparison.Ordinal))
+            .Select(ToRecord)
+            .ToArray();
+    }
+
+    public async Task<UnityExecutionRecord?> GetBackgroundExecutionAsync(
+        string threadId,
+        string executionId,
+        CancellationToken cancellationToken = default)
+    {
+        PruneExecutions();
+        if (!executions.TryGetValue(executionId, out var handle)
+            || !handle.IsBackground
+            || !string.Equals(handle.ThreadId, threadId, StringComparison.Ordinal))
+            return null;
+        if (handle.EndedAt is null)
+            await Observe(executionId, handle, waitMs: 0, terminate: false, cancellationToken);
+        return ToRecord(handle);
+    }
+
+    public async Task<UnityExecutionRecord?> StopBackgroundExecutionAsync(
+        string threadId,
+        string executionId,
+        CancellationToken cancellationToken = default)
+    {
+        PruneExecutions();
+        if (!executions.TryGetValue(executionId, out var handle)
+            || !handle.IsBackground
+            || !string.Equals(handle.ThreadId, threadId, StringComparison.Ordinal))
+            return null;
+        if (handle.EndedAt is null)
+            await Observe(executionId, handle, waitMs: 1000, terminate: true, cancellationToken);
+        return ToRecord(handle);
+    }
 
     /// <summary>Returns, once each, background executions that finished without their task observing it.</summary>
     public async Task<IReadOnlyList<UnityExecutionNotice>> CollectFinishedExecutions(CancellationToken cancellationToken = default)
@@ -295,7 +360,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             try { result = await Observe(executionId, handle, 0, terminate: false, cancellationToken); }
             catch (Exception e) when (e is not OperationCanceledException) { continue; }
             if (IsTerminal(result) && handle.ClaimNotice())
-                finished.Add(new UnityExecutionNotice(handle.ThreadId, executionId, result));
+                finished.Add(new UnityExecutionNotice(handle.ThreadId, executionId, result, handle.Label));
         }
         return finished;
     }
@@ -429,20 +494,47 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
                 catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException
                     or ArgumentException or TimeoutException or System.Net.Sockets.SocketException) { }
             }));
+            var activeBackgroundOwners = RunningBackgroundOwnerThreadIds();
             selected.Clear();
             executions.Clear();
+            foreach (var ownerThreadId in activeBackgroundOwners)
+                BackgroundExecutionsChanged?.Invoke(ownerThreadId);
         }
         finally { gate.Release(); }
     }
 
     private readonly record struct TargetIdentity(int Pid, DateTime StartedUtc);
-    private sealed record ExecutionHandle(string ThreadId, TargetIdentity Target, string Generation, string ConnectionPath)
+    private sealed record ExecutionHandle(
+        string ExecutionId,
+        string ThreadId,
+        TargetIdentity Target,
+        string Generation,
+        string ConnectionPath,
+        string? TurnId,
+        string? CallId,
+        string Label,
+        DateTimeOffset StartedAt)
     {
         private int awaitingNotice;
+        private int isBackground;
+        private string state = "queued";
+        private DateTimeOffset? endedAt;
         public DateTime? TerminalUtc { get; set; }
+        public DateTimeOffset? EndedAt => endedAt;
+        public string State => Volatile.Read(ref state);
+        public bool IsBackground => Volatile.Read(ref isBackground) == 1;
         public bool AwaitingNotice => Volatile.Read(ref awaitingNotice) == 1;
+        public void MarkBackground() => Volatile.Write(ref isBackground, 1);
         public void AwaitNotice() => Volatile.Write(ref awaitingNotice, 1);
         public bool ClaimNotice() => Interlocked.Exchange(ref awaitingNotice, 0) == 1;
+        public bool UpdateState(string newState, bool terminal)
+        {
+            Volatile.Write(ref state, newState);
+            if (!terminal || endedAt is not null) return false;
+            endedAt = DateTimeOffset.UtcNow;
+            TerminalUtc ??= endedAt.Value.UtcDateTime;
+            return true;
+        }
     }
 
     private UnityEditorState ReadState(TargetIdentity target) => stateFiles.Read(
@@ -463,9 +555,45 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
 
     private JsonObject RecordResult(string executionId, JsonObject result)
     {
-        if (IsTerminal(result) && executions.TryGetValue(executionId, out var handle)) handle.TerminalUtc ??= DateTime.UtcNow;
+        if (executions.TryGetValue(executionId, out var handle))
+        {
+            var state = result["state"]?.GetValue<string>() ?? "unknown";
+            var becameTerminal = handle.UpdateState(state, IsTerminal(result));
+            if (becameTerminal && handle.IsBackground)
+                BackgroundExecutionsChanged?.Invoke(handle.ThreadId);
+        }
         PruneExecutions();
         return result;
+    }
+
+    private static UnityExecutionRecord ToRecord(ExecutionHandle handle) => new(
+        handle.ExecutionId,
+        handle.ThreadId,
+        handle.TurnId,
+        handle.CallId,
+        handle.Label,
+        handle.State,
+        handle.StartedAt,
+        handle.EndedAt);
+
+    internal static string FormatExecutionLabel(string? explicitLabel, string code)
+    {
+        const int maxChars = 80;
+        var candidate = explicitLabel?.Trim();
+        if (string.IsNullOrEmpty(candidate))
+        {
+            foreach (var rawLine in code.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (rawLine.StartsWith("//", StringComparison.Ordinal) || rawLine.StartsWith("using ", StringComparison.Ordinal))
+                    continue;
+                candidate = rawLine;
+                break;
+            }
+        }
+        if (string.IsNullOrEmpty(candidate))
+            return "Unity execution";
+        var singleLine = string.Join(' ', candidate.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return singleLine.Length <= maxChars ? singleLine : singleLine[..(maxChars - 3)] + "...";
     }
 
     private void PruneExecutions()
@@ -494,7 +622,21 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     };
 }
 
-public sealed record UnityExecutionNotice(string ThreadId, string ExecutionId, JsonObject Result);
+public sealed record UnityExecutionRecord(
+    string ExecutionId,
+    string ThreadId,
+    string? TurnId,
+    string? CallId,
+    string Label,
+    string State,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt);
+
+public sealed record UnityExecutionNotice(
+    string ThreadId,
+    string ExecutionId,
+    JsonObject Result,
+    string Label = "");
 
 /// <summary>A stable target or execution selection error.</summary>
 public sealed class UnityTargetException(string code, string message) : InvalidOperationException(message)

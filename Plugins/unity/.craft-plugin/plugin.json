@@ -7,7 +7,7 @@
   "capabilities": ["dotnet", "skill", "desktop"],
   "skills": "./skills/",
   "desktop": {
-    "description": "Adds a button that opens a conversation's project in Unity.",
+    "description": "Adds a button that opens a conversation's project in Unity and presents Unity background tasks.",
     "entry": "./desktop/dist/index.mjs"
   },
   "interface": {
@@ -27,7 +27,7 @@
   "dotnet": {
     "displayName": "Unity integration",
     "description": "Provides native C# execution tools for Unity Editor.",
-    "minHostVersion": "0.8.6",
+    "minHostVersion": "0.15.1",
     "entryAssembly": "./lib/DotCraft.Unity.dll",
     "entryType": "DotCraft.Unity.Plugin"
   }

@@ -61,7 +61,7 @@ Available helpers are `WaitFrame()`, `WaitFrames(int)`, `WaitSeconds(float)`, `W
 
 ### Run in the background
 
-Pass `runInBackground: true` to let a long execution outlive the tool call. If it is still active after `yieldTimeMs`, `unity.execute` returns an `executionId`. When it finishes, DotCraft notifies the task once with its result, so continue with other work instead of polling. Use `unity.wait` only to check it sooner or, with `terminate: true`, to cancel it.
+Pass `runInBackground: true` to let a long execution outlive the tool call. If it is still active after `yieldTimeMs`, `unity.execute` returns a `unity_<hex>` `executionId`. It is tracked as a standard DotCraft background task: when it finishes, DotCraft delivers a `<task_notification>` once with its result, so continue with other work instead of polling. Stop it with `TaskStop` (or `unity.wait` with `terminate: true`), and use `unity.wait` only to inspect or wait for it sooner.
 
 Cancellation is cooperative. Waiting helpers observe it automatically, and longer synchronous loops should call `ctx.ThrowIfCancellationRequested()` or check `cancellationToken`. A running result with `cancellationRequested: true` means the code has not stopped yet. Do not replay an execution whose result is `unknown`.
 

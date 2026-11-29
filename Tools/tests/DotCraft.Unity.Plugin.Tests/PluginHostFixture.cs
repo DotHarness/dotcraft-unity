@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using DotCraft.Configuration;
+using DotCraft.Contributions;
 using DotCraft.Plugins;
 using DotCraft.Runtime;
 using DotCraft.Tools;
@@ -39,20 +40,23 @@ internal sealed class PluginHostFixture : IDisposable
 
     internal sealed class HostSession(ServiceProvider services) : IAsyncDisposable
     {
-        public IPluginDotnetRuntimeCoordinator Coordinator { get; } =
-            services.GetRequiredService<IPluginDotnetRuntimeCoordinator>();
+        public IDotNetExtensionRuntimeCoordinator Coordinator { get; } =
+            services.GetRequiredService<IDotNetExtensionRuntimeCoordinator>();
+
+        public IContributionView Contributions { get; } =
+            services.GetRequiredService<IContributionView>();
 
         public IToolSource ToolSource => services.GetServices<IToolSource>()
-            .Single(source => source.SourceId == "dotnet-plugins");
+            .Single(source => source.SourceId == "dotnet-extensions");
 
         public Task StartAsync() => ((IHostedService)Coordinator).StartAsync(CancellationToken.None);
         public ValueTask DisposeAsync() => services.DisposeAsync();
     }
 
-    public static PluginDotnetRuntimeInfo ObservePlugin(HostSession host, string id) =>
+    public static DotNetExtensionRuntimeInfo ObservePlugin(HostSession host, string id) =>
         Assert.Single(host.Coordinator.Snapshot.Plugins, plugin => plugin.PluginId == id);
 
-    public static void AssertState(PluginDotnetRuntimeInfo plugin, PluginDotnetRuntimeState expected) =>
+    public static void AssertState(DotNetExtensionRuntimeInfo plugin, DotNetExtensionRuntimeState expected) =>
         Assert.True(plugin.State == expected,
             $"Expected {expected} for '{plugin.PluginId}', observed {plugin.State}: "
             + string.Join(" | ", plugin.Blockers.Select(blocker => $"{blocker.Code}: {blocker.Message}")));

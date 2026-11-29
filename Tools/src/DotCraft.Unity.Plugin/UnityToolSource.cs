@@ -76,7 +76,7 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
         [Description("Inline C# method-body statements. Specify exactly one of code or path.")] string? code = null,
         [Description("Host-side C# script path. Specify exactly one of code or path.")] string? path = null,
         [Description("Optional JSON values available to the snippet as Args.")] JsonObject? args = null,
-        [Description("Return an execution ID when the code is still running after the initial wait. The task is notified when it finishes.")] bool runInBackground = false,
+        [Description("Return an execution ID when the code is still running after the initial wait. DotCraft notifies the task when it finishes, and TaskStop or unity.wait can stop it.")] bool runInBackground = false,
         [Range(0, 30000)]
         [Description("Milliseconds to wait for a background execution before returning its current state.")] int yieldTimeMs = 1000,
         CancellationToken cancellationToken = default)
@@ -87,11 +87,16 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
 
         return ExecuteAsync(async () =>
         {
+            string? label = null;
             if (path is not null)
-                code = await File.ReadAllTextAsync(
-                    Path.GetFullPath(path, context.WorkspacePath ?? workspace), cancellationToken);
+            {
+                var fullPath = Path.GetFullPath(path, context.WorkspacePath ?? workspace);
+                label = Path.GetFileName(fullPath);
+                code = await File.ReadAllTextAsync(fullPath, cancellationToken);
+            }
             return await service.Execute(
-                context.ThreadId, code!, args, runInBackground, yieldTimeMs, cancellationToken);
+                context.ThreadId, code!, args, runInBackground, yieldTimeMs, cancellationToken,
+                label: label, turnId: context.TurnId, callId: context.CallId);
         }, cancellationToken);
     }
 

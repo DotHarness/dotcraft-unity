@@ -21,13 +21,37 @@ public sealed class Plugin : IDotCraftPlugin
         var service = UnityAttachService.CreateDefault();
         context.Lifetime.OwnAsync(service);
         context.Contributions.Add<IToolSource>(new UnityToolSource(service, context.WorkspaceRoot));
-        // A host without sessions, such as a lent computer, accepts only tools. Asked rather than resolved:
-        // a workspace host builds its session service only after its plugins have activated.
+        // A host without sessions, such as a lent computer, accepts only tools.
         if (context.Services.GetService(typeof(IServiceProviderIsService)) is not IServiceProviderIsService registered
             || !registered.IsService(typeof(ISessionService)))
             return ValueTask.CompletedTask;
+
+        var taskKind = new UnityBackgroundTaskKind(service);
         context.Contributions.Add<IWorldStateSection>(new UnityEditorSection(service.GetEditorState));
-        context.Lifetime.Run(new UnityExecutionNotifier(service, context.Services).RunAsync);
+        context.Contributions.Add<IBackgroundTaskKind>(taskKind);
+
+        void PublishBackgroundWorkChanged(string ownerThreadId)
+        {
+            try
+            {
+                if (context.Services.GetService(typeof(ISessionService)) is ISessionService sessions)
+                    sessions.PublishBackgroundWorkChanged(ownerThreadId);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        service.BackgroundExecutionsChanged += PublishBackgroundWorkChanged;
+        context.Lifetime.Own(new UnsubscribeAction(() => service.BackgroundExecutionsChanged -= PublishBackgroundWorkChanged));
+
+        if (context.Services.GetService(typeof(IBackgroundTaskNotifications)) is IBackgroundTaskNotifications notifications)
+            context.Lifetime.Run(new UnityExecutionNotifier(service, taskKind, notifications).RunAsync);
         return ValueTask.CompletedTask;
+    }
+
+    private sealed class UnsubscribeAction(Action unsubscribe) : IDisposable
+    {
+        public void Dispose() => unsubscribe();
     }
 }

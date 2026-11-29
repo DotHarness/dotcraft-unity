@@ -19,11 +19,12 @@ candidate's bridge last published.
 
 The native DotCraft plugin has the stable source ID `DotCraft.Unity`. It exposes
 `unity.list`, `unity.connect`, `unity.status`, `unity.execute`, `unity.recompile`,
-`unity.wait` and `unity.disconnect` through Attach, and contributes the Editor
-world-state section described below. Activation only registers these contributions
+`unity.wait` and `unity.disconnect` through Attach, contributes the Editor
+world-state section described below, and registers the `unity` background task kind
+(`IBackgroundTaskKind`, prefix `unity_`). Activation only registers these contributions
 and must not attach to an Editor. A host without sessions, such as a computer lent to
 run another host's tools, accepts only tools, so there activation registers the tools
-without the section or execution notifications. List, status and non-terminating wait are
+without the section, background task kind or execution notifications. List, status and non-terminating wait are
 available in Plan mode; connect, execute, recompile and disconnect require approval
 and are unavailable there.
 
@@ -154,12 +155,16 @@ baseline sequence, and leaves the outcome to the world-state section or, for the
 standalone tool, to status. A compilation publishes its sequence when it starts, so only
 a newer finished record is an outcome.
 
-A background execution that finishes after its initial wait notifies its task once,
-unless the task already observed the terminal state through `unity.wait`. A running
-Turn receives the result as guidance; an idle task receives it as queued input from
-the Unity app, which starts a Turn. Consecutive Unity-started Turns are bounded so
-that executions which keep finishing cannot keep a task running on their own.
-Notifications report outcomes only; they never replay or resume work.
+A background execution that continues running after its initial wait is tracked as a
+DotCraft background task (`kind = "unity"`, task id `unity_<hex>`). While running, it
+counts toward the owner thread's background work, appears in `/tasks`, and can be
+cooperatively stopped through `TaskStop` or `/tasks stop` in addition to `unity.wait`.
+When it finishes without already being observed through `unity.wait` or settled by
+`TaskStop`/`/tasks stop`, the plugin delivers one `<task_notification>`
+(`triggerKind = "task:unity"`) through `IBackgroundTaskNotifications` with idempotent
+notification identity `unity:<executionId>`. Session Core owns guidance admission,
+queued delivery and wake policy. Notifications report outcomes only; they never replay
+or resume work.
 
 ## Compatibility and safety invariants
 
