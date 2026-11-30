@@ -24,15 +24,17 @@ world-state section described below, and registers the `unity` background task k
 (`IBackgroundTaskKind`, prefix `unity_`). Activation only registers these contributions
 and must not attach to an Editor. A host without sessions, such as a computer lent to
 run another host's tools, accepts only tools, so there activation registers the tools
-without the section, background task kind or execution notifications. List, status and non-terminating wait are
-available in Plan mode; connect, execute, recompile and disconnect require approval
-and are unavailable there.
+without the section, background task kind or execution notifications. List and status declare `ReadOnly: true` and remain available in Plan mode. Connect,
+execute, recompile, wait and disconnect are non-read-only (`ReadOnly: false`), with
+connect, execute, recompile and disconnect requiring approval. The Host enforces
+Plan mode at execution time from `ToolPolicyHints.ReadOnly`, and the plugin does
+not inspect operational mode.
 
 The native plugin implements these tools as generated, strongly typed methods behind
 an `AIFunctionToolSource`. Model arguments are bound from the generated schema, while
 `ToolInvocationContext` and `CancellationToken` are injected by the Host and never
-appear in that schema. Planning mode is frozen with each tool snapshot; live task,
-Turn and call identity always comes from the invocation context. Tool methods return
+appear in that schema. Live task, Turn and call identity always comes from the
+invocation context. Tool methods return
 `ToolExecutionResult` when they need to preserve Unity error codes, structured state
 or an uncertain execution outcome.
 

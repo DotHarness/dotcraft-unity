@@ -95,35 +95,18 @@ public sealed class PrebuiltPluginAcceptanceTests
             .DispatchAsync(snapshot, registrations["unity.connect"].Definition.Name, connectArguments, Request("typed-domain-error"));
         Assert.Equal("UnityTargetRequired", connect.Error?.Code);
 
-        var planSnapshot = await BuildSnapshotAsync(host.ToolSource, 2, "plan");
-        var planRegistrations = planSnapshot.Registrations.Values.ToDictionary(
-            registration => registration.Definition.Name.ToString(), StringComparer.Ordinal);
-        foreach (var (name, arguments) in new[]
-                 {
-                     ("unity.connect", new JsonObject()),
-                     ("unity.execute", new JsonObject { ["code"] = "return;" }),
-                     ("unity.recompile", new JsonObject()),
-                     ("unity.disconnect", new JsonObject())
-                 })
-        {
-            var result = await new ToolDispatcher(approvalEvaluator: new ScenarioApproval(name, arguments))
-                .DispatchAsync(planSnapshot, planRegistrations[name].Definition.Name, arguments, Request("plan-" + name));
-            Assert.Equal("UnityModeDenied", result.Error?.Code);
-        }
-
-        var terminatingWait = new JsonObject { ["executionId"] = "missing", ["terminate"] = true };
-        var terminatingResult = await new ToolDispatcher().DispatchAsync(
-            planSnapshot, planRegistrations["unity.wait"].Definition.Name, terminatingWait, Request("plan-terminating-wait"));
-        Assert.Equal("UnityModeDenied", terminatingResult.Error?.Code);
         var observingWait = new JsonObject { ["executionId"] = "missing", ["yieldTimeMs"] = 0 };
         var observingResult = await new ToolDispatcher().DispatchAsync(
-            planSnapshot, planRegistrations["unity.wait"].Definition.Name, observingWait, Request("plan-observing-wait"));
+            snapshot, registrations["unity.wait"].Definition.Name, observingWait, Request("observing-wait"));
         Assert.True(observingResult.Success, observingResult.Content);
         Assert.Equal("lost", observingResult.StructuredContent!.Value.GetProperty("state").GetString());
 
-        var defaultAfterPlan = await new ToolDispatcher(approvalEvaluator: new ScenarioApproval("unity.connect", connectArguments))
-            .DispatchAsync(snapshot, registrations["unity.connect"].Definition.Name, connectArguments, Request("default-after-plan"));
-        Assert.Equal("UnityTargetRequired", defaultAfterPlan.Error?.Code);
+        var planSnapshot = await BuildSnapshotAsync(host.ToolSource, 2, "plan");
+        var planRegistrations = planSnapshot.Registrations.Values.ToDictionary(
+            registration => registration.Definition.Name.ToString(), StringComparer.Ordinal);
+        var connectFromPlanSnapshot = await new ToolDispatcher(approvalEvaluator: new ScenarioApproval("unity.connect", connectArguments))
+            .DispatchAsync(planSnapshot, planRegistrations["unity.connect"].Definition.Name, connectArguments, Request("plan-snapshot-connect"));
+        Assert.Equal("UnityTargetRequired", connectFromPlanSnapshot.Error?.Code);
     }
 
     private static ToolDefinition ProjectRemoteSchema(ToolDefinition definition)

@@ -13,7 +13,7 @@ internal sealed class UnityToolSource(UnityAttachService service, string workspa
 
     protected override IEnumerable<AIFunction> CreateFunctions(ToolPlanningContext context)
     {
-        var tools = new UnityTools(service, workspace, IsPlanMode(context));
+        var tools = new UnityTools(service, workspace);
         return
         [
             DotCraft.GeneratedTools.Unity.GeneratedToolFunctions.UnityTools_List(tools),
@@ -31,12 +31,9 @@ internal sealed class UnityToolSource(UnityAttachService service, string workspa
     protected override ToolPolicyHints GetPolicyHints(AIFunction function, ToolPlanningContext context) => new(
         RequiresApproval: function.Name is "connect" or "execute" or "recompile" or "disconnect",
         ReadOnly: function.Name is "list" or "status");
-
-    private static bool IsPlanMode(ToolPlanningContext context) =>
-        context.Mode.Equals("plan", StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed class UnityTools(UnityAttachService service, string workspace, bool planMode)
+internal sealed class UnityTools(UnityAttachService service, string workspace)
 {
     [GeneratedTool(Name = "list")]
     [ToolRpc]
@@ -56,9 +53,7 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
         [Range(1, int.MaxValue)]
         [Description("Unity Editor process ID. Omit it to reconnect the Editor already selected by this task.")] int? pid = null,
         CancellationToken cancellationToken = default) =>
-        planMode
-            ? ValueTask.FromResult(ModeDenied())
-            : ExecuteAsync(() => service.Connect(context.ThreadId, pid, cancellationToken), cancellationToken);
+        ExecuteAsync(() => service.Connect(context.ThreadId, pid, cancellationToken), cancellationToken);
 
     [GeneratedTool(Name = "status")]
     [ToolRpc]
@@ -81,7 +76,6 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
         [Description("Milliseconds to wait for a background execution before returning its current state.")] int yieldTimeMs = 1000,
         CancellationToken cancellationToken = default)
     {
-        if (planMode) return ValueTask.FromResult(ModeDenied());
         if ((code is null) == (path is null))
             return ValueTask.FromResult(Failure(ToolErrorCodes.InputInvalid, "Specify exactly one of code or path."));
 
@@ -108,9 +102,7 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
         [Range(0, 120000)]
         [Description("Milliseconds to wait for compilation and reload before returning the current state.")] int yieldTimeMs = 60000,
         CancellationToken cancellationToken = default) =>
-        planMode
-            ? ValueTask.FromResult(ModeDenied())
-            : ExecuteAsync(() => service.Recompile(context.ThreadId, yieldTimeMs, cancellationToken), cancellationToken);
+        ExecuteAsync(() => service.Recompile(context.ThreadId, yieldTimeMs, cancellationToken), cancellationToken);
 
     [GeneratedTool(Name = "wait")]
     [ToolRpc]
@@ -122,11 +114,9 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
         [Description("Milliseconds to wait for completion before returning the current state.")] int yieldTimeMs = 1000,
         [Description("Request cooperative cancellation before returning the latest state.")] bool terminate = false,
         CancellationToken cancellationToken = default) =>
-        planMode && terminate
-            ? ValueTask.FromResult(ModeDenied())
-            : ExecuteAsync(
-                () => service.Wait(context.ThreadId, executionId, yieldTimeMs, terminate, cancellationToken),
-                cancellationToken);
+        ExecuteAsync(
+            () => service.Wait(context.ThreadId, executionId, yieldTimeMs, terminate, cancellationToken),
+            cancellationToken);
 
     [GeneratedTool(Name = "disconnect")]
     [ToolRpc]
@@ -134,9 +124,7 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
     public ValueTask<ToolExecutionResult> Disconnect(
         ToolInvocationContext context,
         CancellationToken cancellationToken = default) =>
-        planMode
-            ? ValueTask.FromResult(ModeDenied())
-            : ExecuteAsync(() => service.Disconnect(context.ThreadId), cancellationToken);
+        ExecuteAsync(() => service.Disconnect(context.ThreadId), cancellationToken);
 
     private static async ValueTask<ToolExecutionResult> ExecuteAsync(
         Func<Task<JsonObject>> operation,
@@ -160,9 +148,6 @@ internal sealed class UnityTools(UnityAttachService service, string workspace, b
             ? ToolExecutionResult.Succeeded(json, JsonSerializer.SerializeToElement(result))
             : Failure(result["errorCode"]?.GetValue<string>() ?? "UnityRequestIncomplete", json);
     }
-
-    private static ToolExecutionResult ModeDenied() =>
-        Failure("UnityModeDenied", "Unity mutations are unavailable in Plan mode.");
 
     private static ToolExecutionResult Failure(string code, string text) =>
         ToolExecutionResult.Failed(new ToolError(code, text), text);
