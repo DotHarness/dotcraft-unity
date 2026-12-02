@@ -77,14 +77,20 @@ function Install-DotCraftUnity([string]$RequestedVersion, [string]$Destination) 
         if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ine $artifact.sha256) {
             throw 'Downloaded executable failed SHA-256 validation. Existing installation was preserved.'
         }
-        $metadata = Get-DcuExecutableVersion $stagedExe
+        $versionProbe = Join-Path $stagePath 'dotcraft-unity-version-probe.exe'
+        [IO.File]::Copy($stagedExe, $versionProbe)
+        $metadata = Get-DcuExecutableVersion $versionProbe
         if ($metadata.version -cne $versionNumber -or $metadata.rid -cne 'win-x64' -or
             $metadata.mcpSdkVersion -cne '2.2.0') {
             throw 'Executable version metadata does not match the release. Existing installation was preserved.'
         }
         $target = Join-Path $destinationPath 'dotcraft-unity.exe'
-        if ([IO.File]::Exists($target)) { [IO.File]::Replace($stagedExe, $target, [NullString]::Value) }
-        else { [IO.File]::Move($stagedExe, $target) }
+        if (-not [IO.File]::Exists($target)) {
+            [IO.File]::Move($stagedExe, $target)
+        }
+        elseif ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ine $artifact.sha256) {
+            [IO.File]::Replace($stagedExe, $target, [NullString]::Value)
+        }
         Add-DcuUserPath $destinationPath
         Write-Host "Installed dotcraft-unity $versionNumber to $destinationPath"
         Write-Host 'User PATH is configured. Open a new terminal if another running app cannot find the command.'

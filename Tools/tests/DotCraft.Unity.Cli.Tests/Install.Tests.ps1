@@ -56,8 +56,13 @@ try {
     Assert-True (($env:Path -split ';') -contains $testInstall) 'Current process PATH updated'
     Assert-True ([IO.File]::ReadAllText($unrelated) -eq 'another tool') 'Other CLI remains untouched'
 
-    Install-DotCraftUnity -RequestedVersion $script:releaseVersion -Destination $testInstall
+    $inUse = [IO.File]::Open($installedExe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try { Install-DotCraftUnity -RequestedVersion $script:releaseVersion -Destination $testInstall }
+    finally { $inUse.Dispose() }
     Assert-True ($script:pathWrites -eq 1) 'Repeated installation does not duplicate PATH'
+    [IO.File]::WriteAllText($installedExe, 'old executable')
+    Install-DotCraftUnity -RequestedVersion $script:releaseVersion -Destination $testInstall
+    Assert-True ((Get-FileHash -LiteralPath $installedExe).Hash -ieq $script:manifest.sha256) 'A different executable is replaced'
     $script:mockUserPath = $existingTools + ';' + $testInstall.ToUpperInvariant() + '\'
     $env:Path = $originalProcessPath
     Add-DcuUserPath $testInstall
