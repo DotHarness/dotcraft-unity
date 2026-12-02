@@ -89,27 +89,35 @@ static DWORD Invoke(void* argument, void* expectedDomain = nullptr)
 }
 
 static std::atomic<void*> observedDomain{nullptr};
-static std::atomic<unsigned long long> epoch{0};
-static std::atomic<bool> shuttingDown{false};
+static std::atomic<unsigned long long> epoch{0}, readyEpoch{0};
+static std::atomic<bool> shuttingDown{false}, recoveryEnabled{true};
 static HANDLE changed = nullptr;
-static std::atomic<bool> editorLoaded{false}, engineLoaded{false}, recoveryEnabled{true};
 static void* (*getDomain)() = nullptr;
-static void* (*getAssemblyName)(void*) = nullptr;
-static const char* (*getName)(void*) = nullptr;
+static const char* (*getMethodName)(void*) = nullptr;
+static void* (*getMethodClass)(void*) = nullptr;
+static const char* (*getClassName)(void*) = nullptr;
+static const char* (*getClassNamespace)(void*) = nullptr;
 
 extern "C" __declspec(dllexport) unsigned long long GetDomainEpoch() { return epoch.load(); }
 static void Evidence(DWORD stage);
 extern "C" __declspec(dllexport) void SetRecoveryEnabled(int enabled) { recoveryEnabled.store(enabled != 0); Evidence(enabled ? 0 : 200); }
 
-static void AssemblyLoaded(void*, void* assembly)
+static void MethodInvoked(void*, void* method)
 {
-    // Read native identity metadata only; no managed invocation occurs in this callback.
-    if (!observedDomain.load() || getDomain() != observedDomain.load()) return;
-    auto name = getName(getAssemblyName(assembly));
-    if (!name) return;
-    if (strcmp(name, "UnityEditor.CoreModule") == 0) editorLoaded.store(true);
-    if (strcmp(name, "UnityEngine.CoreModule") == 0) engineLoaded.store(true);
-    if (editorLoaded.load() && engineLoaded.load()) SetEvent(changed);
+    auto current = epoch.load();
+    if (current == 0 || readyEpoch.load() == current) return;
+    auto domain = observedDomain.load();
+    if (!domain || getDomain() != domain) return;
+    auto name = getMethodName(method);
+    if (!name || strcmp(name, "Internal_CallUpdateFunctions") != 0) return;
+    auto klass = getMethodClass(method);
+    auto type = klass ? getClassName(klass) : nullptr;
+    auto ns = klass ? getClassNamespace(klass) : nullptr;
+    if (!type || !ns || strcmp(type, "EditorApplication") != 0 || strcmp(ns, "UnityEditor") != 0) return;
+
+    // Unity's scripting profiler can block managed startup while the new domain is still loading.
+    if (epoch.load() == current && observedDomain.load() == domain && readyEpoch.exchange(current) != current)
+        SetEvent(changed);
 }
 static std::wstring bootstrapArgument;
 static SRWLOCK bootstrapLock = SRWLOCK_INIT;
@@ -119,10 +127,7 @@ static void DomainName(void*, void* domain, const char* name)
 {
     if (!name || strcmp(name, "Unity Child Domain") != 0) return;
     if (observedDomain.exchange(domain) == domain) return;
-    editorLoaded.store(false);
-    engineLoaded.store(false);
     epoch.fetch_add(1);
-    SetEvent(changed);
 }
 
 static void DomainUnloading(void*, void* domain)
@@ -159,11 +164,13 @@ static DWORD WINAPI Observe(void*)
         WaitForSingleObject(changed, INFINITE);
         if (shuttingDown.load()) break;
         auto current = epoch.load();
-        if (current == processed || !observedDomain.load() || !editorLoaded.load() || !engineLoaded.load() || !recoveryEnabled.load()) continue;
+        auto domain = observedDomain.load();
+        if (current == processed || !domain || readyEpoch.load() != current || !recoveryEnabled.load()) continue;
+        if (epoch.load() != current || observedDomain.load() != domain) continue;
         processed = current;
-        // One dispatch per domain-name event. A failed/unknown dispatch is never replayed.
         Evidence(100);
-        Evidence(Invoke(const_cast<wchar_t*>(bootstrapArgument.c_str()), observedDomain.load()));
+        if (epoch.load() == current && observedDomain.load() == domain)
+            Evidence(Invoke(const_cast<wchar_t*>(bootstrapArgument.c_str()), domain));
     }
     return 0;
 }
@@ -180,17 +187,20 @@ extern "C" __declspec(dllexport) DWORD WINAPI Bootstrap(void* argument)
         auto named = reinterpret_cast<void (*)(void*, void (*)(void*, void*, const char*))>(GetProcAddress(mono, "mono_profiler_set_domain_name_callback"));
         auto unloading = reinterpret_cast<void (*)(void*, void (*)(void*, void*))>(GetProcAddress(mono, "mono_profiler_set_domain_unloading_callback"));
         auto shutdown = reinterpret_cast<void (*)(void*, void (*)(void*))>(GetProcAddress(mono, "mono_profiler_set_runtime_shutdown_begin_callback"));
-        auto assemblies = reinterpret_cast<void (*)(void*, void (*)(void*, void*))>(GetProcAddress(mono, "mono_profiler_set_assembly_loaded_callback"));
+        auto invoked = reinterpret_cast<void (*)(void*, void (*)(void*, void*))>(GetProcAddress(mono, "mono_profiler_set_method_end_invoke_callback"));
         getDomain = reinterpret_cast<void* (*)()>(GetProcAddress(mono, "mono_domain_get"));
-        getAssemblyName = reinterpret_cast<void* (*)(void*)>(GetProcAddress(mono, "mono_assembly_get_name"));
-        getName = reinterpret_cast<const char* (*)(void*)>(GetProcAddress(mono, "mono_assembly_name_get_name"));
-        if (!create || !named || !unloading || !shutdown || !assemblies || !getDomain || !getAssemblyName || !getName) { ReleaseSRWLockExclusive(&bootstrapLock); return 9; }
+        getMethodName = reinterpret_cast<const char* (*)(void*)>(GetProcAddress(mono, "mono_method_get_name"));
+        getMethodClass = reinterpret_cast<void* (*)(void*)>(GetProcAddress(mono, "mono_method_get_class"));
+        getClassName = reinterpret_cast<const char* (*)(void*)>(GetProcAddress(mono, "mono_class_get_name"));
+        getClassNamespace = reinterpret_cast<const char* (*)(void*)>(GetProcAddress(mono, "mono_class_get_namespace"));
+        if (!create || !named || !unloading || !shutdown || !invoked || !getDomain || !getMethodName
+            || !getMethodClass || !getClassName || !getClassNamespace) { ReleaseSRWLockExclusive(&bootstrapLock); return 9; }
         bootstrapArgument = static_cast<wchar_t*>(argument);
         changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!changed) { ReleaseSRWLockExclusive(&bootstrapLock); return 10; }
         auto profiler = create(nullptr);
         named(profiler, DomainName);
-        assemblies(profiler, AssemblyLoaded);
+        invoked(profiler, MethodInvoked);
         unloading(profiler, DomainUnloading);
         shutdown(profiler, Shutdown);
         auto thread = CreateThread(nullptr, 0, Observe, nullptr, 0, nullptr);

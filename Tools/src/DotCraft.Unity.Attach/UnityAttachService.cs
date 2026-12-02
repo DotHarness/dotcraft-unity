@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 
 namespace DotCraft.Unity;
 
-/// <summary>Local Mono Editor connection and target-side execution.</summary>
 public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapPath) : IAsyncDisposable
 {
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
@@ -15,13 +14,18 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     private readonly EditorStateFiles stateFiles = new();
     private readonly string clientId = Guid.NewGuid().ToString("N");
     private bool disposed;
-    private string? runtimeIdentity;
+    private readonly Dictionary<AttachRuntime, string> runtimeIdentities = new();
     private string? extractedNative;
     private string CacheRoot => resolvedCacheRoot ?? cacheRoot;
     private string? resolvedCacheRoot;
     private string NativeBootstrapPath => extractedNative ??=
         string.IsNullOrEmpty(nativeBootstrapPath) ? AttachStorage.ExtractNative(CacheRoot) : nativeBootstrapPath;
-    private string RuntimeIdentity => runtimeIdentity ??= AttachStorage.RuntimeIdentity(NativeBootstrapPath);
+    private string RuntimeIdentity(AttachRuntime runtime)
+    {
+        if (!runtimeIdentities.TryGetValue(runtime, out var identity))
+            runtimeIdentities.Add(runtime, identity = AttachStorage.RuntimeIdentity(NativeBootstrapPath, runtime));
+        return identity;
+    }
 
     /// <summary>Creates an Attach client using the shared per-user rendezvous.</summary>
     public static UnityAttachService CreateDefault() => new(AttachStorage.DefaultRoot, "");
@@ -38,7 +42,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
                 {
                     targets.Add(new { pid = process.Id, startedUtc = process.StartTime.ToUniversalTime(),
                         editor = process.MainModule?.FileName,
-                        project = AttachStorage.Project(Connection(process.Id)) ?? EditorDiscovery.Project(process) });
+                        project = AttachStorage.Project(Connection(process.Id)) ?? EditorDiscovery.Inspect(process).Project });
                 }
                 catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception) { }
             }
@@ -49,88 +53,105 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     private string Connection(int pid) => AttachStorage.Connection(CacheRoot, pid);
 
     /// <summary>Attaches or restores the bridge without replaying an execution.</summary>
-    public async Task<JsonObject> Connect(string threadId, int? requestedPid, CancellationToken cancellationToken = default)
+    public async Task<JsonObject> Connect(string threadId, int? requestedPid, CancellationToken cancellationToken = default) =>
+        (await ConnectTarget(threadId, requestedPid, cancellationToken)).Metadata;
+
+    private async Task<(JsonObject Metadata, AttachRuntime Runtime, string EditorDirectory)> ConnectTarget(
+        string threadId, int? requestedPid, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken);
         AttachAttempt? attempt = null;
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            var pid = requestedPid ?? RequireTarget(threadId).Pid;
+            TargetIdentity? bound = requestedPid is null ? RequireTarget(threadId) : null;
+            var pid = requestedPid ?? bound!.Value.Pid;
             using var target = GetUnityProcess(pid);
             var identity = new TargetIdentity(pid, target.StartTime.ToUniversalTime());
+            if (bound is { } selection && selection != identity)
+                throw new UnityTargetException("UnityTargetUnavailable", "The selected Unity Editor process changed.");
             attempt = new AttachAttempt(pid);
-            attempt.Step("resolve-paths");
+            attempt.Step("target-runtime");
+            var discovery = EditorDiscovery.Inspect(target);
+            if (discovery.IsImportWorker)
+                throw new UnityTargetException("UnityTargetUnavailable", "The selected process is a Unity asset import worker, not the Editor.");
+            var runtime = EditorRuntime.Detect(target);
+            var editorDirectory = Path.GetDirectoryName(target.MainModule!.FileName)!;
+            attempt.Step("resolve-paths", new { runtime = runtime.ToString() });
             resolvedCacheRoot ??= AttachStorage.ResolveRoot(cacheRoot, attempt);
-            var path = Connection(pid);
-            AttachStorage.ValidateMonoPath(path, "session and temporary state", ".bootstrap".Length + 33);
-            AttachStorage.ValidateMonoPath(Path.Combine(CacheRoot, "cache", "Snippet_" + new string('0', 64) + ".dll"), "compiled assembly");
-            var logicalConnection = AttachStorage.Connection(cacheRoot, pid);
+            var path = AttachStorage.Connection(CacheRoot, pid, identity.StartedUtc);
+            if (runtime == AttachRuntime.Mono)
+            {
+                AttachStorage.ValidateMonoPath(path, "session and temporary state", ".bootstrap".Length + 33);
+                AttachStorage.ValidateMonoPath(Path.Combine(CacheRoot, "cache", "Snippet_" + new string('0', 64) + ".dll"), "compiled assembly");
+            }
+            var logicalConnection = AttachStorage.Connection(cacheRoot, pid, identity.StartedUtc);
             AttachStorage.CheckStateAliases(logicalConnection, path, attempt);
             using var processLock = await AttachStorage.Lock(path, cancellationToken);
             var journal = path + ".bootstrap";
             attempt.SetJournal(journal);
             attempt.Step("connect");
+            var runtimeIdentity = RuntimeIdentity(runtime);
+            var lifecyclePath = path + ".lifecycle";
+
+            async Task<(JsonObject, AttachRuntime, string)> WaitForConnection() =>
+                (await WaitForHandshake(threadId, identity, target, path, journal, runtimeIdentity,
+                    discovery.Project, runtime, cancellationToken), runtime, editorDirectory);
+
             if (File.Exists(path))
             {
-                var recordedIdentity = JsonNode.Parse(File.ReadAllText(path))?["runtimeIdentity"]?.GetValue<string>();
-                if (recordedIdentity != RuntimeIdentity) throw new UnityTargetException("UnityRuntimeVersionMismatch", "The selected Editor has a different Attach runtime. Restart the Editor to upgrade; no injection or shutdown was sent.");
+                ValidateRendezvous(path, identity, runtimeIdentity);
                 var probe = await BridgeClient.ProbeMetadata(path, cancellationToken);
                 if (probe.State == BridgeState.Ready)
                 {
                     var current = probe.Metadata!;
-                    if (current["result"]?["asyncExecution"]?.GetValue<bool>() != true)
-                        throw new UnityTargetException("UnityRuntimeVersionMismatch", "The existing Unity bridge does not support this runtime. Restart the Editor to upgrade; no bridge was stopped or injected.");
-                    ValidateRuntime(current);
-                    if (File.Exists(journal)) File.Delete(journal);
-                    await RecordSelection(threadId, identity, current);
-                    return current;
+                    ValidateBridge(current, runtimeIdentity, discovery.Project);
+                    if (await TryRecordSelection(threadId, identity, path, current, cancellationToken))
+                    {
+                        if (File.Exists(journal)) File.Delete(journal);
+                        return (current, runtime, editorDirectory);
+                    }
+                    attempt.Step("recovery-handshake");
+                    return await WaitForConnection();
                 }
                 if (probe.State == BridgeState.Busy)
                 {
                     attempt.Step("busy-handshake");
-                    try { return await WaitForHandshake(threadId, identity, target, path, journal, cancellationToken); }
+                    try { return await WaitForConnection(); }
                     catch (UnityTargetException e) when (e.Code == "UnityAttachHandshakeTimeout")
                     {
                         throw new UnityTargetException("UnityEditorBusy", "The Unity bridge is running, but the Editor main thread stayed busy for 60 seconds. No bootstrap was sent; retry when the Editor is idle.");
                     }
                 }
             }
-            if (File.Exists(path + ".lifecycle") && JsonNode.Parse(File.ReadAllText(path + ".lifecycle"))?["stage"]?.GetValue<int>() != 200)
+            if (File.Exists(lifecyclePath) && ReadState(identity).Lifecycle?.Stage != 200)
             {
                 attempt.Step("recovery-handshake");
-                return await WaitForHandshake(threadId, identity, target, path, journal, cancellationToken);
+                return await WaitForConnection();
             }
-            if (!File.Exists(NativeBootstrapPath)) throw new FileNotFoundException("Native bootstrap is not configured.", NativeBootstrapPath);
             if (File.Exists(journal))
             {
                 if (AttachAttempt.CanRetry(JsonNode.Parse(File.ReadAllText(journal)))) File.Delete(journal);
+                else if (runtime == AttachRuntime.CoreClr)
+                {
+                    attempt.Step("prior-bootstrap-handshake");
+                    try { return await WaitForConnection(); }
+                    catch (UnityTargetException e) when (e.Code == "UnityAttachHandshakeTimeout")
+                    {
+                        throw new UnityTargetException("UnityAttachOutcomeUnknown", "The prior CoreCLR bootstrap did not complete its handshake. No new bootstrap was sent.");
+                    }
+                }
                 else throw new UnityTargetException("UnityAttachOutcomeUnknown", "Bootstrap outcome is unknown. No new bootstrap was sent; wait for its handshake or restart the isolated test session.");
             }
+
             attempt.Step("prepare-payload");
-            var data = Path.Combine(Path.GetDirectoryName(target.MainModule!.FileName)!, "Data");
-            var payloadSource = Path.Combine(CacheRoot, "payload", RuntimeIdentity);
-            Directory.CreateDirectory(payloadSource);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var owner = typeof(UnityAttachService).Assembly;
-            foreach (var name in owner.GetManifestResourceNames().Where(n => n.EndsWith(".cs", StringComparison.Ordinal)))
-            {
-                using var reader = new StreamReader(owner.GetManifestResourceStream(name)!);
-                AttachStorage.WriteSource(Path.Combine(payloadSource, name), reader.ReadToEnd());
-            }
-            AttachStorage.WriteSource(Path.Combine(payloadSource, "RuntimeIdentity.cs"),
-                "namespace DotCraft.Unity { internal static class RuntimeIdentity { public const string Value = \"" + RuntimeIdentity
-                + "\"; public const string Version = \"" + AttachStorage.ProductVersion + "\"; } }");
-            var references = Directory.GetFiles(Path.Combine(data, "Managed/UnityEngine"), "*.dll")
-                .Concat(new[] { "mscorlib.dll", "System.dll", "System.Core.dll" }.Select(n => Path.Combine(data, "MonoBleedingEdge/lib/mono/unityjit-win32", n)))
-                .Append(Path.Combine(data, "Managed/Newtonsoft.Json.dll"))
-                .Concat(Directory.GetFiles(Path.Combine(data, "MonoBleedingEdge/lib/mono/unityjit-win32/Facades"), "*.dll"));
-            var payload = TargetCompiler.Compile(payloadSource, references, Path.Combine(CacheRoot, "cache"));
+            var payload = AttachPayloadBuilder.Prepare(editorDirectory, runtime, runtimeIdentity, CacheRoot);
+            CoreClrBootstrapPaths? coreClr = runtime == AttachRuntime.CoreClr
+                ? new(payload.CoreClrEntryPath!, payload.NewtonsoftPath!) : null;
             cancellationToken.ThrowIfCancellationRequested();
-            NativeInjector.Inject(pid, NativeBootstrapPath, payload, path, attempt);
-            owned.TryAdd(identity, 0);
+            NativeInjector.Inject(pid, NativeBootstrapPath, payload.BridgePath, path, attempt, identity.StartedUtc, coreClr);
             attempt.Step("handshake");
-            var connected = await WaitForHandshake(threadId, identity, target, path, journal, cancellationToken);
+            var connected = await WaitForConnection();
             attempt.Step("connected");
             return connected;
         }
@@ -148,7 +169,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     public Task<JsonObject> Status(string threadId)
     {
         var target = RequireTarget(threadId);
-        return BridgeClient.Call(Connection(target.Pid), "metadata");
+        return BridgeClient.Call(AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc), "metadata");
     }
 
     /// <summary>Reads the selected Editor's published state from local files without contacting it.</summary>
@@ -174,8 +195,8 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     public async Task<JsonObject> Recompile(string threadId, int yieldTimeMs, CancellationToken cancellationToken = default)
     {
         var target = RequireTarget(threadId);
-        await Connect(threadId, target.Pid, cancellationToken);
-        var connection = Connection(target.Pid);
+        await Connect(threadId, null, cancellationToken);
+        var connection = AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc);
         var before = ReadState(target).Bridge;
         JsonObject response;
         try { response = await BridgeClient.Call(connection, "recompile", cancellationToken: cancellationToken); }
@@ -221,9 +242,10 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         string? callId = null)
     {
         var target = RequireTarget(threadId);
-        await Connect(threadId, target.Pid, cancellationToken);
-        var connection = Connection(target.Pid);
-        var prepared = await BridgeClient.Prepare(connection, code, CacheRoot, new AttachAttempt(target.Pid));
+        var (_, runtime, editorDirectory) = await ConnectTarget(threadId, null, cancellationToken);
+        var connection = AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc);
+        var prepared = await BridgeClient.Prepare(connection, code, CacheRoot, editorDirectory, runtime,
+            new AttachAttempt(target.Pid), cancellationToken);
         var handle = new ExecutionHandle(
             prepared.ExecutionId,
             threadId,
@@ -249,9 +271,9 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
                     initial = await BridgeClient.Wait(connection, prepared.ExecutionId, prepared.Generation,
                         NormalizeWait(yieldTimeMs), terminate: false, cancellationToken: CancellationToken.None);
                 }
-                catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or TimeoutException)
+                catch (Exception e) when (e is IOException or InvalidDataException or System.Net.Sockets.SocketException or TimeoutException)
                 {
-                    initial = Unknown(prepared.ExecutionId, prepared.Generation);
+                    initial = ExecutionTransportOutcome(handle);
                 }
                 if (!IsTerminal(initial))
                 {
@@ -275,9 +297,9 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             catch { }
             throw;
         }
-        catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or TimeoutException)
+        catch (Exception e) when (e is IOException or InvalidDataException or System.Net.Sockets.SocketException or TimeoutException)
         {
-            return Unknown(prepared.ExecutionId, prepared.Generation);
+            return RecordResult(prepared.ExecutionId, ExecutionTransportOutcome(handle));
         }
     }
 
@@ -386,8 +408,17 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         catch (UnityTargetException) { return RecordResult(executionId, Lost(executionId, handle.Generation)); }
         catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or InvalidDataException or TimeoutException)
         {
-            return RecordResult(executionId, Lost(executionId, handle.Generation));
+            return RecordResult(executionId, ExecutionTransportOutcome(handle));
         }
+    }
+
+    private JsonObject ExecutionTransportOutcome(ExecutionHandle handle)
+    {
+        var state = ReadState(handle.Target);
+        var lost = !state.Running
+            || state.ConnectionGeneration is { } generation && generation != handle.Generation
+            || state.Bridge is { Reloading: true } bridge && bridge.Generation == handle.Generation;
+        return lost ? Lost(handle.ExecutionId, handle.Generation) : Unknown(handle.ExecutionId, handle.Generation);
     }
 
     /// <summary>Releases this task selection without stopping other clients.</summary>
@@ -397,7 +428,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         selected.TryRemove(threadId, out _);
         if (selected.Values.Contains(target))
             return new JsonObject { ["state"] = "completed", ["result"] = "detached" };
-        var result = await BridgeClient.Call(Connection(target.Pid), "detach", clientId: clientId);
+        var result = await BridgeClient.Call(AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc), "detach", clientId: clientId);
         if (result["state"]?.GetValue<string>() == "completed") owned.TryRemove(target, out _);
         return result;
     }
@@ -434,13 +465,23 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         throw new UnityTargetException("UnityTargetUnavailable", "The selected Unity Editor is no longer running. Call unity.list, then unity.connect with a PID.");
     }
 
-    private async Task RecordSelection(string threadId, TargetIdentity identity, JsonObject response)
+    private async Task<bool> TryRecordSelection(string threadId, TargetIdentity identity, string path, JsonObject response,
+        CancellationToken cancellationToken)
     {
-        if (response["state"]?.GetValue<string>() != "completed") return;
-        ValidateRuntime(response);
-        await BridgeClient.Call(Connection(identity.Pid), "lease", clientId: clientId);
-        selected[threadId] = identity;
-        owned.TryAdd(identity, 0);
+        try
+        {
+            var generation = response["generation"]!.GetValue<string>();
+            var lease = await BridgeClient.Call(path, "lease", expectedGeneration: generation, clientId: clientId,
+                cancellationToken: cancellationToken);
+            if (lease["state"]?.GetValue<string>() != "completed") return false;
+            selected[threadId] = identity;
+            owned.TryAdd(identity, 0);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or System.Net.Sockets.SocketException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     private async Task<JsonObject> WaitForHandshake(
@@ -449,6 +490,9 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         Process target,
         string path,
         string journal,
+        string runtimeIdentity,
+        string? project,
+        AttachRuntime runtime,
         CancellationToken cancellationToken)
     {
         var response = await AttachHandshake.WaitAsync(async token =>
@@ -456,22 +500,55 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             target.Refresh();
             if (target.HasExited)
                 throw new UnityTargetException("UnityTargetUnavailable", "The selected Unity Editor exited before completing its main-thread handshake.");
+            if (runtime == AttachRuntime.CoreClr && ReadState(identity).Lifecycle is { Stage: >= 101 and not 200 } failure)
+                throw CoreClrActivationFailure(path, failure.Stage);
+
             if (!File.Exists(path)) throw new IOException("Unity has not published its bridge metadata.");
+            ValidateRendezvous(path, identity, runtimeIdentity);
             var result = await BridgeClient.Call(path, "metadata", cancellationToken: token);
             if (result["state"]?.GetValue<string>() != "completed")
                 throw new IOException("Unity has not completed its main-thread handshake.");
-            ValidateRuntime(result);
+            ValidateBridge(result, runtimeIdentity, project);
+            if (!await TryRecordSelection(threadId, identity, path, result, token))
+                throw new IOException("Unity has not accepted the client lease for the current generation.");
             return result;
         }, HandshakeTimeout, cancellationToken);
         if (File.Exists(journal)) File.Delete(journal);
-        await RecordSelection(threadId, identity, response);
         return response;
     }
 
-    private void ValidateRuntime(JsonObject response)
+    private static UnityTargetException CoreClrActivationFailure(string path, int stage)
     {
-        if (response["result"]?["runtimeIdentity"]?.GetValue<string>() != RuntimeIdentity)
+        var message = $"The CoreCLR bridge did not activate on the Unity main thread (stage {stage}).";
+        try
+        {
+            using var reader = File.OpenText(path + ".error");
+            var detail = new char[3000];
+            var count = reader.ReadBlock(detail, 0, detail.Length);
+            if (count > 0) message += " " + new string(detail, 0, count).Trim();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return new UnityTargetException("UnityAttachBootstrapFailed", message);
+    }
+
+    private static void ValidateRendezvous(string path, TargetIdentity target, string runtimeIdentity)
+    {
+        var record = JsonNode.Parse(File.ReadAllText(path));
+        if (record?["pid"]?.GetValue<int>() != target.Pid || record?["startUtc"]?.GetValue<DateTime>() != target.StartedUtc)
+            throw new UnityTargetException("UnityTargetUnavailable", "The Attach rendezvous does not match the selected Unity process.");
+        if (record?["runtimeIdentity"]?.GetValue<string>() != runtimeIdentity)
+            throw new UnityTargetException("UnityRuntimeVersionMismatch", "The selected Editor has a different Attach runtime. Restart the Editor to upgrade; no injection or shutdown was sent.");
+    }
+
+    private static void ValidateBridge(JsonObject response, string runtimeIdentity, string? expectedProject)
+    {
+        var metadata = response["result"];
+        if (metadata?["runtimeIdentity"]?.GetValue<string>() != runtimeIdentity || metadata?["asyncExecution"]?.GetValue<bool>() != true)
             throw new UnityTargetException("UnityRuntimeVersionMismatch", "The running Unity bridge belongs to a different runtime build. Restart the Editor to upgrade; no injection or shutdown was sent.");
+        if (expectedProject is not null && (metadata["project"]?.GetValue<string>() is not { } project
+            || !Path.TrimEndingDirectorySeparator(Path.GetFullPath(project)).Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(expectedProject)), StringComparison.OrdinalIgnoreCase)))
+            throw new UnityTargetException("UnityTargetUnavailable", "The Unity bridge is running in a different project than the selected Editor.");
     }
 
     private void RemoveSelections(TargetIdentity identity)
@@ -490,7 +567,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             disposed = true;
             await Task.WhenAll(owned.Keys.Select(async target =>
             {
-                try { await BridgeClient.Call(Connection(target.Pid), "detach", clientId: clientId); }
+                try { await BridgeClient.Call(AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc), "detach", clientId: clientId); }
                 catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException
                     or ArgumentException or TimeoutException or System.Net.Sockets.SocketException) { }
             }));

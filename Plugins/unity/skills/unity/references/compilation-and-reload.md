@@ -1,8 +1,8 @@
-# Compilation and Domain Reload
+# Compilation and script reload
 
-These DotCraft-native tools use Attach. Managed Domain Reload invalidates the current execution
-context, even when the requested Unity operation succeeds. The native lifecycle observer
-coordinates a fresh bridge; it does not resume or replay the old execution.
+Mono Domain Reload and CoreCLR Code Reload invalidate the current execution context, even when
+the requested Unity operation succeeds. Attach establishes a fresh bridge without resuming or
+replaying the old execution.
 
 ## Compile once
 
@@ -20,7 +20,7 @@ already running:
 Do not request compilation through `unity.execute`, and do not replay a `unity.recompile` whose
 result is `unknown`.
 
-For a reload without compilation, request it once:
+For a Mono Domain Reload without compilation, request it once:
 
 ```csharp
 UnityEditor.EditorUtility.RequestScriptReload();
@@ -39,5 +39,5 @@ recovery strategy. Never infer readiness from a fixed delay or window focus.
 
 ## Work that spans reloads
 
-An attached snippet and its background execution cannot survive the domain containing them.
-Persist checkpoints outside that domain or put resumable behavior in project source.
+An attached snippet and its background execution do not survive a script reload.
+Persist checkpoints outside Unity or put resumable behavior in project source.

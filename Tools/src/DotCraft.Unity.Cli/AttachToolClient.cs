@@ -118,7 +118,7 @@ internal sealed class AttachToolClient(string projectRoot, int? pid, IAttachConn
                 return new UnityToolResult
                 {
                     Name = name, Success = true, DurationMs = watch.ElapsedMilliseconds, Result = element,
-                    Text = reloaded ? "Scripts compiled and the Domain Reload finished." : "Scripts compiled; the Editor settled without a Domain Reload."
+                    Text = reloaded ? "Scripts compiled and the bridge recovered after the reload." : "Scripts compiled without a reload."
                 };
             case "completed":
                 var errors = result["errors"]?.AsArray().Select(error =>

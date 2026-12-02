@@ -12,7 +12,7 @@
 
 Agent 可以在运行中的 Unity Editor 里执行 C#，编译脚本并读取错误，随时掌握 Play Mode 和脚本重载状态，而且不需要往项目里安装任何东西。如需在 Editor 内聊天，请安装 [Unity ACP](https://github.com/DotHarness/unity-acp)。
 
-需要 Unity 2021.3 ~ 6.6，并使用 Mono 运行时，暂不支持 CoreCLR。
+支持 Windows x64 上的 Unity 2021 至 Unity 7 Alpha。
 
 ## 安装
 

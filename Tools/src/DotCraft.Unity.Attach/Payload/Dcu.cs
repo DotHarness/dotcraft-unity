@@ -33,7 +33,8 @@ namespace DotCraft.Unity
             if (direct != null)
                 return direct;
 
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic))
+            var assemblies = TargetAssemblies.Loaded();
+            foreach (var assembly in assemblies.Where(a => !a.IsDynamic))
             {
                 Type exact;
                 try
@@ -49,7 +50,7 @@ namespace DotCraft.Unity
                     return exact;
             }
 
-            var matches = AppDomain.CurrentDomain.GetAssemblies()
+            var matches = assemblies
                 .Where(a => !a.IsDynamic)
                 .SelectMany(GetLoadableTypes)
                 .Where(t => string.Equals(t.FullName, trimmed, StringComparison.Ordinal)
@@ -97,13 +98,20 @@ namespace DotCraft.Unity
                 .Where(c => c != null && !EditorUtility.IsPersistent(c) && c.gameObject.scene.IsValid())
                 .OrderBy(c => c.gameObject.scene.path, StringComparer.Ordinal)
                 .ThenBy(c => TransformPath(c.transform), StringComparer.Ordinal)
+#if DOTCRAFT_CORECLR
+                .ThenBy(c => c.GetEntityId())
+#else
                 .ThenBy(c => c.GetInstanceID())
+#endif
                 .ToArray();
         }
 
         private static UObject[] FindComponentObjects(Type componentType, bool includeInactive)
         {
-#if UNITY_6000_0_OR_NEWER
+#if DOTCRAFT_CORECLR
+            return UObject.FindObjectsByType(componentType,
+                includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude);
+#elif UNITY_6000_0_OR_NEWER
             return UObject.FindObjectsByType(
                 componentType,
                 includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude,

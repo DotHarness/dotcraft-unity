@@ -13,7 +13,7 @@ This skill governs Unity tool calls, especially `unity_execute_csharp`. It does 
 
 ## Choose the connection
 
-Prefer the available dotcraft-unity MCP tools. When MCP is not configured or not exposed in the current session, use `dotcraft-unity.exe` from PATH. Read `references/cli.md` for installation, project selection, command syntax, and result handling. CLI needs no MCP configuration. Both connect through Attach, which requires a Windows x64 Mono Editor and installs nothing into the project.
+Prefer the MCP tools. Use `dotcraft-unity.exe` when they are unavailable. See the [CLI reference](references/cli.md) for setup and usage.
 
 If a dispatched MCP or CLI call fails, times out, or disconnects, do not replay it automatically: Unity may already have executed it. The tools are `unity_execute_csharp` and `unity_recompile`. `status` and tool listing are read-only and never attach. `--pid` selects an Editor when needed.
 
@@ -43,7 +43,7 @@ Load only the reference needed for the current task:
 - **Console reading**: Read `references/console-reading.md` when the user asks to inspect, summarize, search, or diagnose Unity Console logs.
 - **API helpers**: Read `references/api.md` when a `unity_execute_csharp` snippet needs loaded-type lookup or third-party component reflection.
 - **Snippet failure modes**: Read `references/snippet-craft.md` when a snippet times out, fails to compile, or when the effect of a call is not visible in the same call.
-- **Compilation and Domain Reload**: Read `references/compilation-and-reload.md` before triggering script compilation, Domain Reload, or any operation that must survive a Domain Reload.
+- **Compilation and script reload**: Read `references/compilation-and-reload.md` before triggering compilation or reload, or starting work that must survive a reload.
 
 ## Default behavior
 
@@ -51,7 +51,7 @@ Keep Unity in the background: prefer read-only inspection first, then make the s
 
 ## Waiting for Editor readiness
 
-For script compilation and Domain Reload, follow `references/compilation-and-reload.md`: `unity_recompile` (CLI `recompile`) waits for its own compilation and the bridge recovery after it. Then issue a fresh bounded read-only call. Do not infer readiness from window focus, progress bars, Editor log silence, a fixed delay, or `EditorApplication.isCompiling` read right after a request: it is still false before the requested compilation starts. Any wait loop stops on a field the tool or script reports as terminal, never on a guessed state name, file name or time of day.
+For script compilation and reload, follow `references/compilation-and-reload.md`: `unity_recompile` (CLI `recompile`) waits for its own compilation and the bridge recovery after it. Then issue a fresh bounded read-only call. Do not infer readiness from window focus, progress bars, Editor log silence, a fixed delay, or `EditorApplication.isCompiling` read right after a request: it is still false before the requested compilation starts. Any wait loop stops on a field the tool or script reports as terminal, never on a guessed state name, file name or time of day.
 
 For asset import or asynchronous Shader compilation that does not reload managed assemblies, use bounded external readiness probes. Require `EditorApplication.isUpdating` and `ShaderUtil.anythingCompiling` to be false in two consecutive successful probes before reporting readiness.
 
@@ -68,7 +68,7 @@ Do not call these APIs unless the user explicitly asked for the visible effect o
 - Entering or exiting Play Mode, pausing, stepping frames, or changing time scale unless the user requested runtime inspection.
 - Broad `AssetDatabase.Refresh`, `ImportAsset`, `ForceReserializeAssets`, scene saves, package changes, or project-wide rewrites.
 
-Do not block or sleep on the Unity main thread. For bounded work across editor frames, use `await ctx.WaitFrame()`, `WaitFrames`, `WaitSeconds`, or `WaitUntil`. Continuations resume on the main thread. `cancellationToken` and `ctx.ThrowIfCancellationRequested()` support cooperative cancellation. MCP/CLI calls await completion without creating detached jobs. Use the compilation and Domain Reload workflow, and bounded external readiness probes for import and Shader work. For other asynchronous actions, await a bounded readiness condition with `ctx` or return the current state and perform one bounded follow-up check.
+Do not block or sleep on the Unity main thread. For bounded work across editor frames, use `await ctx.WaitFrame()`, `WaitFrames`, `WaitSeconds`, or `WaitUntil`. Continuations resume on the main thread. `cancellationToken` and `ctx.ThrowIfCancellationRequested()` support cooperative cancellation. MCP/CLI calls await completion without creating detached jobs. Use the compilation and reload workflow, and bounded external readiness probes for import and Shader work. For other asynchronous actions, await a bounded readiness condition with `ctx` or return the current state and perform one bounded follow-up check.
 
 ## Confirmation policy
 

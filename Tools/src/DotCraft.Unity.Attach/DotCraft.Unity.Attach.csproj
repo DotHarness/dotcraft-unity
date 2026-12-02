@@ -7,10 +7,17 @@
     <AssemblyName>DotCraft.Unity.Attach</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="Payload/**/*.cs" />
+    <Compile Remove="Payload/**/*.cs;PayloadCoreClr/**/*.cs" />
     <EmbeddedResource Include="Host/AttachProtocol.cs" LogicalName="DotCraft.Unity.Payload.AttachProtocol.cs" />
     <EmbeddedResource Include="Payload/*.cs" LogicalName="DotCraft.Unity.Payload.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="PayloadCoreClr/*.cs" LogicalName="DotCraft.Unity.CoreClrBootstrap.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Native/DotCraft.Unity.Native.dll" LogicalName="DotCraft.Unity.Native.dll" Condition="Exists('Native/DotCraft.Unity.Native.dll')" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.3.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="[13.0.4]" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+    <EmbeddedResource Include="$(PkgNewtonsoft_Json)/lib/netstandard2.0/Newtonsoft.Json.dll" LogicalName="DotCraft.Unity.CoreClr.Newtonsoft.Json.dll" Condition="'$(PkgNewtonsoft_Json)' != ''" />
+    <EmbeddedResource Include="$(PkgNewtonsoft_Json)/LICENSE.md" LogicalName="DotCraft.Unity.CoreClr.Newtonsoft.Json.LICENSE.md" Condition="'$(PkgNewtonsoft_Json)' != ''" />
   </ItemGroup>
+  <Target Name="RequireUnityCoreClrDependency" BeforeTargets="CoreCompile" Condition="'$(PkgNewtonsoft_Json)' == ''">
+    <Error Text="Restore the pinned Newtonsoft.Json package before building the Unity Attach payload." />
+  </Target>
 </Project>

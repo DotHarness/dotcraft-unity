@@ -5,6 +5,9 @@ if (!$visualStudio) { throw 'Visual Studio C++ build tools are required.' }
 $vcvars = Join-Path $visualStudio 'VC/Auxiliary/Build/vcvars64.bat'
 $native = Join-Path $PSScriptRoot '../src/DotCraft.Unity.Attach/Native'
 New-Item -ItemType Directory -Force (Join-Path $native 'obj') | Out-Null
-$command = 'call "{0}" >nul && cl /nologo /LD /EHsc /MT /O2 "{1}" /Fo"{2}" /link /OUT:"{3}" /IMPLIB:"{4}"' -f $vcvars,(Join-Path $native 'Bootstrap.cpp'),(Join-Path $native 'obj/Bootstrap.obj'),(Join-Path $native 'DotCraft.Unity.Native.dll'),(Join-Path $native 'obj/DotCraft.Unity.Native.lib')
-& cmd.exe /d /c $command
-if ($LASTEXITCODE -ne 0) { throw 'Native Attach build failed.' }
+$command = 'call "{0}" >nul && cl /nologo /LD /EHsc /MT /O2 /std:c++17 Bootstrap.cpp CoreClrBootstrap.cpp /Foobj\ /link /OUT:DotCraft.Unity.Native.dll /IMPLIB:obj\DotCraft.Unity.Native.lib' -f $vcvars
+Push-Location -LiteralPath $native
+try {
+    & cmd.exe /d /c $command
+    if ($LASTEXITCODE -ne 0) { throw 'Native Attach build failed.' }
+} finally { Pop-Location }

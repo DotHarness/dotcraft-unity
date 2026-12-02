@@ -107,7 +107,11 @@ namespace DotCraft.Unity
             writer.WriteStartObject();
             Write(writer, "type", value.GetType().FullName);
             Write(writer, "name", value.name);
+#if DOTCRAFT_CORECLR
+            Write(writer, "entityId", EntityId.ToULong(value.GetEntityId()).ToString(System.Globalization.CultureInfo.InvariantCulture));
+#else
             Write(writer, "instanceId", value.GetInstanceID());
+#endif
             var assetPath = UnityEditor.AssetDatabase.GetAssetPath(value);
             if (!string.IsNullOrEmpty(assetPath)) Write(writer, "assetPath", assetPath);
             writer.WriteEndObject();

@@ -19,7 +19,7 @@ internal sealed class CommandLine
         CLI commands discover the nearest Assets + ProjectSettings directory when
         --project-root is omitted. JSON file paths are relative to the shell's
         current directory; script paths are relative to the Unity project.
-        Calls attach to the one Windows x64 Mono Editor that has the project open.
+        Supports Unity 2021 through Unity 7 Alpha on Windows x64.
         Use --pid to select between multiple Editors. status and tools never inject.
         '-' reads JSON from stdin. Only one input may consume stdin.
         Exit codes: 0 success, 1 tool/connection failure, 2 input error, 130 cancelled.

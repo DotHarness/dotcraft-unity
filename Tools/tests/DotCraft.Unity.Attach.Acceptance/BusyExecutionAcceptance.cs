@@ -9,13 +9,27 @@ internal static class BusyExecutionAcceptance
 
     public static async Task Run(UnityAttachService client, int pid, JsonObject evidence)
     {
-        var settings = await Execute(client, "return new { enabled = EditorSettings.enterPlayModeOptionsEnabled, options = (int)EditorSettings.enterPlayModeOptions };");
+        var settings = await Execute(client, """
+            return new
+            {
+                enabled = EditorSettings.enterPlayModeOptionsEnabled,
+                options = (int)EditorSettings.enterPlayModeOptions,
+                compilationDuringPlay = EditorPrefs.GetInt("ScriptCompilationDuringPlay", 0)
+            };
+            """);
+        var policy = settings["compilationDuringPlay"]!.GetValue<int>();
         try
         {
+            const int recompileAfterFinishedPlaying = 1;
+            if (policy != recompileAfterFinishedPlaying)
+            {
+                await InspectAfterImmediateRecompile(client, pid, policy, evidence);
+                return;
+            }
+
             foreach (var paused in new[] { false, true })
             {
-                await Execute(client, "EditorSettings.enterPlayModeOptionsEnabled = true; EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload | EnterPlayModeOptions.DisableSceneReload; EditorApplication.isPlaying = true; return true;");
-                await Until(async () => (await client.Status(ThreadId))["result"]!["playing"]!.GetValue<bool>());
+                await EnterPlayMode(client);
                 await Execute(client, "new GameObject(Args[\"name\"].ToString()); EditorApplication.isPaused = (bool)Args[\"paused\"]; UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation(); return true;",
                     new JsonObject { ["name"] = ProbeName, ["paused"] = paused });
                 await Until(async () => (await client.Status(ThreadId))["result"]!["compiling"]!.GetValue<bool>());
@@ -24,8 +38,39 @@ internal static class BusyExecutionAcceptance
         }
         finally
         {
-            await Execute(client, "EditorSettings.enterPlayModeOptionsEnabled = (bool)Args[\"enabled\"]; EditorSettings.enterPlayModeOptions = (EnterPlayModeOptions)(int)Args[\"options\"]; return true;", settings.AsObject());
+            await Execute(client, "EditorApplication.isPaused = false; EditorApplication.isPlaying = false; EditorSettings.enterPlayModeOptionsEnabled = (bool)Args[\"enabled\"]; EditorSettings.enterPlayModeOptions = (EnterPlayModeOptions)(int)Args[\"options\"]; return true;", settings.AsObject());
         }
+    }
+
+    private static async Task EnterPlayMode(UnityAttachService client)
+    {
+        await Execute(client, """
+            EditorSettings.enterPlayModeOptionsEnabled = true;
+            EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload | EnterPlayModeOptions.DisableSceneReload;
+            EditorApplication.isPlaying = true;
+            return true;
+            """);
+        await Until(async () => (await client.Status(ThreadId))["result"]!["playing"]!.GetValue<bool>());
+    }
+
+    private static async Task InspectAfterImmediateRecompile(UnityAttachService client, int pid, int policy, JsonObject evidence)
+    {
+        await EnterPlayMode(client);
+        var before = (await client.Status(ThreadId))["generation"]!.GetValue<string>();
+        var result = await client.Recompile(ThreadId, 60_000);
+        Require(result["succeeded"]?.GetValue<bool>() == true && result["domainReloaded"]?.GetValue<bool>() == true,
+            "The requested Play Mode compilation did not reload and recover: " + result);
+        var after = await client.Connect(ThreadId, pid);
+        Require(after["generation"]!.GetValue<string>() != before, "The previous generation survived Play Mode reload.");
+        const int recompileAndContinuePlaying = 0;
+        Require((await Execute(client, "return EditorApplication.isPlaying;")).GetValue<bool>() ==
+            (policy == recompileAndContinuePlaying), "Unity did not follow the configured Play Mode compilation policy.");
+        evidence["playingImmediateCompilation"] = new JsonObject
+        {
+            ["policy"] = policy,
+            ["generation"] = after["generation"]!.DeepClone(),
+            ["compilation"] = result.DeepClone()
+        };
     }
 
     private static async Task InspectAndExit(UnityAttachService client, int pid, JsonObject evidence, bool paused)

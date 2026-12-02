@@ -1,7 +1,6 @@
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
-using Microsoft.CodeAnalysis.CSharp;
 
 namespace DotCraft.Unity;
 
@@ -98,17 +97,15 @@ internal static class BridgeClient
         }
     }
 
-    public static async Task<PreparedExecution> Prepare(string connectionPath, string code, string cacheRoot, AttachAttempt? attempt = null)
+    public static async Task<PreparedExecution> Prepare(string connectionPath, string code, string cacheRoot,
+        string editorDirectory, AttachRuntime runtime, AttachAttempt attempt, CancellationToken cancellationToken)
     {
-        var metadata = await Call(connectionPath, "metadata");
+        var metadata = await Call(connectionPath, "metadata", cancellationToken: cancellationToken);
         if (metadata["state"]!.GetValue<string>() != "completed")
             throw new InvalidOperationException(metadata.ToJsonString());
         var bridge = metadata["result"]!["bridge"]!.GetValue<string>();
-        var references = metadata["result"]!["references"]!.AsArray().Select(n => n!.GetValue<string>())
-            .Where(p => !Path.GetFileName(p).StartsWith("Snippet_", StringComparison.Ordinal)
-                && (!Path.GetFileName(p).StartsWith("Attach_", StringComparison.Ordinal)
-                    || string.Equals(p, bridge, StringComparison.OrdinalIgnoreCase)))
-            .ToArray();
+        var references = AttachPayloadBuilder.SnippetReferences(editorDirectory, runtime,
+            metadata["result"]!["references"]!.AsArray().Select(n => n!.GetValue<string>()), bridge);
         var directory = Path.Combine(cacheRoot, "snippets");
         Directory.CreateDirectory(directory);
         var source = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".cs");
@@ -119,12 +116,13 @@ internal static class BridgeClient
         try
         {
             var generation = metadata["generation"]!.GetValue<string>();
-            var assembly = TargetCompiler.Compile(source, references, Path.Combine(cacheRoot, "cache"), "Snippet_", generation);
+            cancellationToken.ThrowIfCancellationRequested();
+            var assembly = TargetCompiler.Compile(source, references, Path.Combine(cacheRoot, "cache"), "Snippet_", generation, runtime);
             assembly = AttachStorage.ResolveFile(assembly, "snippet", attempt);
-            AttachStorage.ValidateMonoPath(assembly, "snippet");
+            if (runtime == AttachRuntime.Mono) AttachStorage.ValidateMonoPath(assembly, "snippet");
             return new PreparedExecution(
                 "unity_" + Guid.NewGuid().ToString("N"),
-                Path.GetFullPath(assembly),
+                assembly,
                 generatedNamespace + "." + className,
                 generation);
         }

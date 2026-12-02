@@ -6,6 +6,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DotCraft.Unity;
 
+internal readonly record struct CoreClrBootstrapPaths(string EntryPath, string DependencyPath);
+
 internal static class NativeInjector
 {
     internal readonly record struct Module(string Name, string Path, nint Base, int Size);
@@ -29,22 +31,43 @@ internal static class NativeInjector
         0x5B, 0xC3                          // pop rbx; ret
     ];
 
-    public static void Inject(int pid, string nativePath, string payloadPath, string config, AttachAttempt attempt)
+    public static void Inject(int pid, string nativePath, string payloadPath, string config, AttachAttempt attempt,
+        DateTime? expectedStartedUtc = null, CoreClrBootstrapPaths? coreClr = null)
     {
         nativePath = AttachStorage.ResolveFile(nativePath, "native-dll", attempt);
         payloadPath = AttachStorage.ResolveFile(payloadPath, "payload", attempt);
-        attempt.Step("preflight", new { nativePath, payloadPath });
-        AttachStorage.ValidateMonoPath(payloadPath, "payload");
-        AttachStorage.ValidateMonoPath(nativePath, "native-dll");
+        var runtime = coreClr is null ? AttachRuntime.Mono : AttachRuntime.CoreClr;
+        attempt.Step("preflight", new { nativePath, payloadPath, runtime = runtime.ToString() });
+        string argument, export;
+        if (coreClr is { } paths)
+        {
+            var entry = AttachStorage.ResolveFile(paths.EntryPath, "coreclr-bootstrap", attempt);
+            var dependency = AttachStorage.ResolveFile(paths.DependencyPath, "coreclr-dependency", attempt);
+            argument = string.Join('\n', entry, payloadPath, dependency, config);
+            export = "BootstrapCoreClr";
+        }
+        else
+        {
+            AttachStorage.ValidateMonoPath(payloadPath, "payload");
+            AttachStorage.ValidateMonoPath(nativePath, "native-dll");
+            argument = payloadPath + "\n" + config;
+            export = "Bootstrap";
+        }
         using var target = Process.GetProcessById(pid);
+        var startedUtc = expectedStartedUtc ?? target.StartTime.ToUniversalTime();
         var handle = OpenTarget(pid, attempt);
         try
         {
             attempt.Step("bootstrap-preflight");
+            VerifyTargetIdentity(target, handle, startedUtc, attempt);
+            if (EditorRuntime.Detect(target) != runtime)
+                throw new UnityTargetException("UnityAttachRuntimeUnsupported", "The selected Unity runtime changed before Attach dispatch.");
             var local = NativeLibrary.Load(nativePath);
             try
             {
-                var offset = NativeLibrary.GetExport(local, "Bootstrap") - local;
+                if (!NativeLibrary.TryGetExport(local, export, out var address))
+                    throw new UnityTargetException("UnityAttachBootstrapExportInvalid", $"The native Attach bootstrap does not export {export}.");
+                var offset = address - local;
                 using var self = Process.GetCurrentProcess();
                 var localModule = Unique(Modules(self).Where(m => m.Base == local), "HostBootstrapModule", attempt);
                 if (offset < 0 || offset >= localModule.Size)
@@ -55,15 +78,45 @@ internal static class NativeInjector
                 var remote = Unique(Modules(target).Where(m => m.Base == remoteBase), "InjectedBootstrapModule", attempt);
                 if (remote.Size != localModule.Size || !SameFile(remote.Path, nativePath))
                     throw new UnityTargetException("UnityAttachBootstrapIdentityMismatch", "Loaded bootstrap file identity or size differs from the requested DLL.");
-                var code = CallBootstrap(handle, remote.Base + offset, payloadPath + "\n" + config, attempt);
-                attempt.Step("bootstrap-result", new { code });
+                var code = CallBootstrap(handle, remote.Base + offset, argument, attempt);
+                attempt.Step("bootstrap-result", new { code, runtime = runtime.ToString() });
+                if (coreClr is not null && code != 0) throw CoreClrBootstrapFailure(code);
                 if (code == 9) throw new UnityTargetException("UnityAutomaticRecoveryUnsupported", "This Mono runtime does not export the required domain lifecycle observer capabilities.");
                 if (code != 0) throw new UnityTargetException("UnityAttachBootstrapFailed", $"Native Bootstrap returned stage {code}.");
-                attempt.Bootstrapped();
+                attempt.Bootstrapped(allowRetry: coreClr is null);
             }
             finally { NativeLibrary.Free(local); }
         }
         finally { CloseHandle(handle); }
+    }
+
+    private static void VerifyTargetIdentity(Process target, nint handle, DateTime startedUtc, AttachAttempt attempt)
+    {
+        if (!GetProcessTimes(handle, out var creation, out _, out _, out _))
+            throw Win32("GetProcessTimes", attempt);
+        target.Refresh();
+        if (creation != startedUtc.ToFileTimeUtc() || target.HasExited ||
+            target.StartTime.ToUniversalTime() != startedUtc)
+            throw new UnityTargetException("UnityTargetUnavailable", "The selected Unity Editor process changed before Attach dispatch.");
+    }
+
+    private static UnityTargetException CoreClrBootstrapFailure(uint code)
+    {
+        if (code == 21)
+            return new("UnityAttachRuntimeNotReady", "The Unity CoreCLR Editor stopped being ready before bootstrap.");
+        if (code == 22)
+            return new("UnityAttachRuntimeUnsupported", "The live Unity CoreCLR runtime does not export the Unity delegate entry point.");
+        var reason = code switch
+        {
+            20 => "validating bootstrap arguments",
+            23 => "resolving the CoreCLR byte loader",
+            24 => "reading the managed bootstrap DLL",
+            25 => "loading the managed bootstrap DLL",
+            26 => "resolving the managed bootstrap entry point",
+            27 => "registering the managed bootstrap",
+            _ => "running the native entry point"
+        };
+        return new("UnityAttachBootstrapFailed", $"CoreCLR bootstrap failed while {reason} (stage {code}).");
     }
 
     internal static nint OpenTarget(int pid, AttachAttempt attempt)
@@ -240,6 +293,7 @@ internal static class NativeInjector
     [DllImport("kernel32", SetLastError = true)] private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfoNative info);
     [DllImport("kernel32", SetLastError = true)] private static extern nint OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32", SetLastError = true)] private static extern bool IsWow64Process2(nint process, out ushort machine, out ushort nativeMachine);
+    [DllImport("kernel32", SetLastError = true)] private static extern bool GetProcessTimes(nint process, out long creation, out long exit, out long kernel, out long user);
     [DllImport("kernel32", SetLastError = true)] private static extern nint VirtualAllocEx(nint process, nint address, nuint size, uint allocation, uint protection);
     [DllImport("kernel32", SetLastError = true)] private static extern bool VirtualFreeEx(nint process, nint address, nuint size, uint type);
     [DllImport("kernel32", SetLastError = true)] private static extern bool VirtualProtectEx(nint process, nint address, nuint size, uint protection, out uint previous);

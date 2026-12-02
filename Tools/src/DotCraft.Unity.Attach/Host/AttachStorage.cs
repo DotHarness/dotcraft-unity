@@ -91,14 +91,16 @@ internal static class AttachStorage
         catch (IOException) when (File.Exists(path)) { File.Delete(temporary); }
     }
 
-    internal static string RuntimeIdentity(string nativePath)
+    internal static string RuntimeIdentity(string nativePath, AttachRuntime runtime)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(System.Text.Encoding.UTF8.GetBytes(ProductVersion));
-        hash.AppendData(System.Text.Encoding.UTF8.GetBytes(AttachAttempt.BuildId));
+        hash.AppendData(Encoding.UTF8.GetBytes(ProductVersion));
+        hash.AppendData(Encoding.UTF8.GetBytes(AttachAttempt.BuildId));
+        hash.AppendData(Encoding.UTF8.GetBytes(runtime.ToString()));
         hash.AppendData(File.ReadAllBytes(nativePath));
         var assembly = typeof(UnityAttachService).Assembly;
-        foreach (var name in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".cs", StringComparison.Ordinal)).Order())
+        foreach (var name in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".cs", StringComparison.Ordinal)
+            || runtime == AttachRuntime.CoreClr && n == AttachPayloadBuilder.DependencyResource).Order(StringComparer.Ordinal))
         {
             using var resource = assembly.GetManifestResourceStream(name)!;
             using var memory = new MemoryStream();

@@ -1,11 +1,11 @@
-# Compilation and Domain Reload
+# Compilation and script reload
 
 Never replay the initiating call after a disconnect.
 
 ## Recovery
 
-Attach's native lifecycle observer coordinates a fresh bridge after managed Domain Reload.
-The old execution/context is invalid and may report lost or unknown. Recovery restores the
+Attach establishes a fresh bridge after Mono Domain Reload or CoreCLR Code Reload.
+The old execution context is invalid and may report `lost` or `unknown`. Recovery restores the
 connection, not the execution or its result. If recovery is unavailable or no fresh handshake
 arrives, report that failure instead of repeatedly injecting or resending the mutation.
 
@@ -28,7 +28,7 @@ Do not request compilation from a snippet and then poll `EditorApplication.isCom
 still false before the requested compilation starts, so the first probe can pass before anything
 compiled. If the installed CLI has no `recompile` command, update it first.
 
-For reload without compilation, call `UnityEditor.EditorUtility.RequestScriptReload()` once from a
+For a Mono Domain Reload without compilation, call `UnityEditor.EditorUtility.RequestScriptReload()` once from a
 snippet. Afterward, issue a new bounded read-only probe for the same project and PID. Verify that the Editor is not compiling or importing, then inspect the Console.
 
 Work that must resume after a reload needs an external workflow with explicit checkpoints.

@@ -46,7 +46,7 @@ internal static class UnityTools
             }
             """)),
         new(Recompile,
-            "Import changed assets and compile scripts once, then wait for that compilation and the Domain Reload it triggers. Returns compiler errors when compilation fails. Never call it again for a compilation that is still running.",
+            "Import changed assets and compile scripts once, then wait for that compilation and any resulting script reload. Returns compiler errors when compilation fails. Never call it again for a compilation that is still running.",
             Schema($$"""
             {
               "type": "object",

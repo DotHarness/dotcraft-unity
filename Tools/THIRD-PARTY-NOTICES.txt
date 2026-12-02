@@ -14,3 +14,8 @@ Microsoft.Extensions libraries
 Copyright .NET Foundation and Contributors
 Licensed under the MIT License.
 https://github.com/dotnet/runtime
+
+Newtonsoft.Json 13.0.4
+Copyright (c) 2007 James Newton-King
+Licensed under the MIT License. The full license is included with the embedded asset.
+https://github.com/JamesNK/Newtonsoft.Json

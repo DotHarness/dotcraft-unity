@@ -6,6 +6,11 @@ using System.Text.Json.Nodes;
 var pid = int.Parse(args[0]);
 var project = Path.GetFullPath(args[1]);
 await using var client = UnityAttachService.CreateDefault();
+if (args.Length > 3 && args[3] is "coreclr" or "coreclr-smoke")
+{
+    await CoreClrAcceptance.Run(client, pid, project, Path.GetFullPath(args[2]), reload: args[3] == "coreclr");
+    return;
+}
 var connected = await client.Connect("acceptance", pid);
 if (!string.Equals(Path.GetFullPath(connected["result"]!["project"]!.GetValue<string>()), project, StringComparison.OrdinalIgnoreCase))
     throw new InvalidOperationException("The selected Editor does not own the explicitly supplied isolated project.");

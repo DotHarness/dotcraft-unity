@@ -5,21 +5,21 @@ description: Inspect, automate, and debug a running Unity Editor. Use for Unity 
 
 # Unity
 
-Use `unity.list`, `unity.connect`, `unity.status`, `unity.execute`, `unity.recompile`, `unity.wait`, and `unity.disconnect` to work with a running Unity Editor. These DotCraft-native tools use Attach on a Windows x64 Mono Editor and install nothing into the project. They execute Editor C# on Unity's main thread and do not replace normal source-file editing.
+Use the `unity.*` tools to work with a running Unity Editor and execute C# on its main thread. Supports Unity 2021 through Unity 7 Alpha on Windows x64.
 
 Load only the reference needed for the task:
 
 - For loaded-type lookup and reflection helpers, read [references/api.md](references/api.md).
 - For Console logs, read [references/console-reading.md](references/console-reading.md) and use the bundled script.
 - For Editor, GameView, or SceneView images, or a specific camera viewpoint, read [references/editor-screenshot.md](references/editor-screenshot.md).
-- For script compilation or Domain Reload, read [references/compilation-and-reload.md](references/compilation-and-reload.md).
+- For script compilation or reload, read [references/compilation-and-reload.md](references/compilation-and-reload.md).
 - For snippet compilation errors, timeouts, or unexpected results, read [references/snippet-craft.md](references/snippet-craft.md).
 
 ## Connect
 
 `unity.list` and `unity.status` are read-only and never inject or reconnect. Call `unity.list` when the target process is not already known. If several Editors are running, identify the intended one from its process information instead of guessing. Pass its `pid` to `unity.connect`; the result includes the Unity version, project path, Play Mode state, compilation state, and connection generation. That Editor remains selected for the current task.
 
-Call `unity.status`, `unity.execute`, `unity.recompile`, and `unity.disconnect` without a PID. After managed Domain Reload, the native observer coordinates bridge recovery, and `unity.execute` and `unity.recompile` reconnect the selected Editor themselves; old executions and compiled contexts remain invalid. Do not replay the call that caused a reload. A new task must select its own Editor with `unity.connect(pid)`.
+Call `unity.status`, `unity.execute`, `unity.recompile`, and `unity.disconnect` without a PID. After a script reload, Attach recovers the bridge, and `unity.execute` and `unity.recompile` reconnect the selected Editor. Old executions and compiled contexts remain invalid. Do not replay the call that caused a reload. A new task must select its own Editor with `unity.connect(pid)`.
 
 While the task has an Editor selected, your context includes a `## Unity Editor` block with the project, Editor version and PID, connection (ready, reloading scripts, recovering, or no longer running), Play Mode, and the latest script compilation with its errors. It is updated only when that state changes, so read it instead of polling `unity.status`. When the task disconnects or the Editor exits, the block says so once. When these tools run on a computer lent to your task, there is no such block; call `unity.status` when you need the state.
 
@@ -29,7 +29,7 @@ Use `unity.disconnect` to release this task's connection. It does not disconnect
 
 Pass exactly one of `code` or `path` to `unity.execute`. A path is resolved by the DotCraft host and can point to a bundled skill script or a workspace script.
 
-The input consists of optional leading `using` directives followed by method-body statements. Do not wrap it in a namespace, class, or method. Return a compact string, anonymous object, or other JSON-serializable value. Common Unity value types such as vectors, colors, bounds, matrices, rays, and planes can be returned directly. A `UnityEngine.Object` is represented by its type, name, and instance ID; return an explicit anonymous object when more fields are needed.
+The input consists of optional leading `using` directives followed by method-body statements. Do not wrap it in a namespace, class, or method. Return a compact string, anonymous object, or other JSON-serializable value. Common Unity value types such as vectors, colors, bounds, matrices, rays, and planes can be returned directly. A `UnityEngine.Object` returns its type, name, and identifier. Return an anonymous object to include more fields.
 
 Use `args` for variable input. It is available to the snippet as a Newtonsoft `JObject` named `Args`:
 
@@ -75,7 +75,7 @@ Do not block the Unity main thread with `Thread.Sleep` or long synchronous waits
 
 ## Compile scripts
 
-After editing project scripts, call `unity.recompile` once. It imports changed assets, compiles, and waits for the resulting Domain Reload to recover, returning the compiler errors when compilation fails. Do not request compilation through `unity.execute`. See [references/compilation-and-reload.md](references/compilation-and-reload.md).
+After editing project scripts, call `unity.recompile` once. It imports changed assets, compiles, and waits for bridge recovery after any resulting script reload, returning the compiler errors when compilation fails. Do not request compilation through `unity.execute`. See [references/compilation-and-reload.md](references/compilation-and-reload.md).
 
 ## Failures and reloads
 
@@ -85,4 +85,4 @@ A timeout can mean the code started but the result was not received. Inspect Edi
 
 Snippet compilation errors report the failing C# diagnostics. Resolve ambiguous Unity and System type names with fully qualified names. Internal Unity APIs vary by version; inspect their members with reflection instead of repeatedly guessing signatures.
 
-If an operation triggers Domain Reload, the old execution becomes `lost`. Native recovery establishes a new bridge; it never replays or resumes that execution. Wait for the `## Unity Editor` block to report the connection as ready, then verify the intended result with a fresh read-only call. If it reports that recovery failed, report the failure instead of repeatedly attaching.
+If an operation triggers a script reload, the old execution becomes `lost`. Attach establishes a new bridge. It never replays or resumes that execution. Wait for the `## Unity Editor` block to report the connection as ready, then verify the intended result with a fresh read-only call. If it reports that recovery failed, report the failure instead of repeatedly attaching.

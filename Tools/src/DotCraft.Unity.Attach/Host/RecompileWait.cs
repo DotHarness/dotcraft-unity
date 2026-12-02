@@ -33,7 +33,7 @@ internal sealed class RecompileWait(
                         {
                             ["state"] = "failed",
                             ["errorCode"] = "UnityAttachBootstrapFailed",
-                            ["error"] = $"Scripts compiled, but the bridge did not recover after the Domain Reload (bootstrap status {lifecycle!.Stage})."
+                            ["error"] = $"Scripts compiled, but the bridge did not recover after the assembly reload (bootstrap status {lifecycle!.Stage})."
                         };
                     if (state.Connection == UnityConnectionState.Ready && bridge.DomainEpoch > domainEpoch
                         && lifecycle?.Settled != false && await bridgeReady(cancellationToken))

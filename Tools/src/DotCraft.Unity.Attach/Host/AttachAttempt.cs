@@ -33,11 +33,11 @@ internal sealed class AttachAttempt(int pid, string? journal = null, string? dia
         RetrySafe = true;
         WriteJournal("failed", true);
     }
-    internal void Bootstrapped()
+    internal void Bootstrapped(bool allowRetry = true)
     {
         Step("bootstrapped");
-        RetrySafe = true;
-        WriteJournal("bootstrapped", true);
+        RetrySafe = allowRetry;
+        WriteJournal("bootstrapped", allowRetry);
     }
     internal void Failed(Exception error)
     {

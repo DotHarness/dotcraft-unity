@@ -6,7 +6,17 @@ namespace DotCraft.Unity;
 
 internal static class EditorDiscovery
 {
-    internal static string? Project(Process process)
+    internal static (string? Project, bool IsImportWorker) Inspect(Process process)
+    {
+        var commandLine = CommandLine(process);
+        if (string.IsNullOrWhiteSpace(commandLine)) return (null, false);
+        if (Regex.IsMatch(commandLine, "(?:^|\\s)\"?-adb2\"?(?:\\s|$)", RegexOptions.IgnoreCase))
+            return (null, true);
+        var match = Regex.Match(commandLine, "(?:^|\\s)\"?-projectPath\"?\\s+(?:\"(?<path>[^\"]+)\"|(?<path>\\S+))", RegexOptions.IgnoreCase);
+        return (match.Success ? Path.GetFullPath(match.Groups["path"].Value) : null, false);
+    }
+
+    private static string? CommandLine(Process process)
     {
         if (!OperatingSystem.IsWindows()) return null;
         try
@@ -17,20 +27,11 @@ internal static class EditorDiscovery
             try
             {
                 if (NtQueryInformationProcess(process.Handle, 60, buffer, length, out _) != 0) return null;
-                var text = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, IntPtr.Size), Marshal.ReadInt16(buffer) / 2);
-                return ParseProjectPath(text);
+                return Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, IntPtr.Size), Marshal.ReadInt16(buffer) / 2);
             }
             finally { Marshal.FreeHGlobal(buffer); }
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or ArgumentException) { return null; }
-    }
-
-    internal static string? ParseProjectPath(string? commandLine)
-    {
-        if (string.IsNullOrWhiteSpace(commandLine)) return null;
-        if (Regex.IsMatch(commandLine, "(?:^|\\s)\"?-adb2\"?(?:\\s|$)", RegexOptions.IgnoreCase)) return null;
-        var match = Regex.Match(commandLine, "(?:^|\\s)\"?-projectPath\"?\\s+(?:\"(?<path>[^\"]+)\"|(?<path>\\S+))", RegexOptions.IgnoreCase);
-        return match.Success ? Path.GetFullPath(match.Groups["path"].Value) : null;
     }
 
     [DllImport("ntdll.dll")]

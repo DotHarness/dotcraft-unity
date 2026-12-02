@@ -96,7 +96,7 @@ internal sealed class UnityTools(UnityAttachService service, string workspace)
 
     [GeneratedTool(Name = "recompile")]
     [ToolRpc]
-    [Description("Import changed assets and compile scripts once, then wait for that compilation and the Domain Reload it triggers. Returns compiler errors when compilation fails.")]
+    [Description("Import changed assets and compile scripts once, then wait for that compilation and any resulting script reload. Returns compiler errors when compilation fails.")]
     public ValueTask<ToolExecutionResult> Recompile(
         ToolInvocationContext context,
         [Range(0, 120000)]

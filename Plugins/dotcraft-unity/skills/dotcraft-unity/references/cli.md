@@ -1,24 +1,20 @@
 # CLI connection
 
-Use this reference when MCP is not configured or its tools are absent from the current session. The same `dotcraft-unity.exe` runs a stdio MCP server with `mcp` or performs one operation with `call` / `exec`. Both connect to Unity through Attach.
+Use `dotcraft-unity.exe mcp` to run the MCP server or `call` and `exec` to run a single operation.
 
-## Install and locate
+## Install
 
-The executable is distributed for Windows x64. Attach requires a Windows x64 Mono Editor. The Release installer downloads the latest version, verifies the artifact manifest, SHA-256, and executable metadata, and adds `~/.craft/bin` to the user PATH without administrator rights:
+Install the CLI when requested:
 
 ```powershell
 irm https://github.com/DotHarness/dotcraft-unity/releases/latest/download/install.ps1 | iex
-dotcraft-unity version --json
 ```
 
-Install when installation is requested or authorized by the task. To run a downloaded script explicitly, use `pwsh -File .\install.ps1`; it also accepts `-Version X.Y.Z` and `-InstallDir <directory>`. Existing apps may need a new terminal to see PATH changes. `Get-Command dotcraft-unity` shows which executable will run.
+Use `Get-Command dotcraft-unity` to locate the executable.
 
 ## Attach
 
-Attach executes C# in a running Windows x64 Mono Editor without installing anything into the
-project. Pass `--pid` when multiple Editors match the project. The tools are
-`unity_execute_csharp` and `unity_recompile`. Calls do not install packages or download another
-executable.
+Supports Unity 2021 through Unity 7 Alpha on Windows x64. Pass `--pid` to select an Editor when multiple Editors match the project.
 
 ## Project and readiness
 
@@ -36,8 +32,8 @@ Pass the intended project explicitly when the agent is working outside that Unit
 `status` and `tools list` / `tools describe` never inject. `status` lists matching project/PID candidates
 with `editorState`, the record each bridge last published: connection, play mode, compiling and
 reloading flags, and the latest compilation's sequence and outcome. It is absent until the Editor
-has been attached, and a `connection` other than `Ready` means it stopped at the last Domain
-Reload. Status does not establish Editor readiness. An `exec` version probe performs a real call and can attach.
+has been attached, and a `connection` other than `Ready` means it stopped at the last script
+reload. Status does not establish Editor readiness. An `exec` version probe performs a real call and can attach.
 
 ## Execute C#
 
@@ -67,8 +63,7 @@ completion without detached jobs. Snippets import `DotCraft.Unity`, which provid
 ```powershell
 dotcraft-unity tools list --project-root $projectRoot --json
 dotcraft-unity tools describe unity_recompile --project-root $projectRoot --json
-dotcraft-unity call unity_execute_csharp --arguments-file .
-equest.json --project-root $projectRoot --json
+dotcraft-unity call unity_execute_csharp --arguments-file .\request.json --project-root $projectRoot --json
 ```
 
 `tools` returns the two tool definitions. `call` accepts only those names and rejects others
@@ -87,7 +82,7 @@ Cancellation is cooperative, and stopping a caller's wait does not prove that Un
 `UnityUnavailable` reports an unavailable or ambiguous Attach target. Attach can report `UnityExecutionLost` or `UnityOutcomeUnknown` when a dispatched execution's result cannot
 be recovered. Never automatically replay a dispatched request.
 
-For compilation or Domain Reload, follow [compilation-and-reload.md](compilation-and-reload.md) and
+For compilation or script reload, follow [compilation-and-reload.md](compilation-and-reload.md) and
 use `recompile`:
 
 ```powershell
@@ -95,7 +90,7 @@ dotcraft-unity recompile --pid 12345 --project-root $projectRoot --json
 ```
 
 It sends one request, then waits up to `--wait-ms` (default 60000, at most 120000) for that
-compilation and the bridge recovery after its Domain Reload. Success reports whether a reload
+compilation and bridge recovery after any resulting script reload. Success reports whether a reload
 happened. `CompilationFailed` carries the compiler errors in `result.errors`.
 `RecompileStillRunning` means the wait ended first: do not run it again. Follow
 [compilation-and-reload.md](compilation-and-reload.md) to wait for it. After success, make a new

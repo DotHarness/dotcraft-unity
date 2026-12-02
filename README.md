@@ -12,7 +12,7 @@ Unified AI agent integration and automation for Unity Editor.
 
 Your agent can run C# in a running Unity Editor, compile scripts and read the errors, and keep track of play mode and reloads, all without installing anything into your project. For chat inside the Editor, install [Unity ACP](https://github.com/DotHarness/unity-acp).
 
-Requires Unity 2021.3 to 6.6 on the Mono runtime. CoreCLR is not supported yet.
+Supports Unity 2021 through Unity 7 Alpha on Windows x64.
 
 ## Install
 

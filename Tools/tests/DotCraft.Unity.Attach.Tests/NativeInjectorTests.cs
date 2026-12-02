@@ -54,6 +54,18 @@ public sealed class NativeInjectorTests : IDisposable
     }
 
     [Fact]
+    public void QueuedCoreClrBootstrapCannotBeDispatchedAgainAfterHandshakeTimeout()
+    {
+        var journal = Path.Combine(root, "queued-coreclr.json");
+        var attempt = new AttachAttempt(1, journal);
+        attempt.Dispatch("bootstrap");
+        attempt.Bootstrapped(allowRetry: false);
+        attempt.Failed(new UnityTargetException("UnityAttachHandshakeTimeout", "Handshake timed out."));
+
+        Assert.False(AttachAttempt.CanRetry(JsonNode.Parse(File.ReadAllText(journal))));
+    }
+
+    [Fact]
     public void RemoteLoaderReturnsFullModuleHandleAndTargetError()
     {
         using var child = StartChild();
