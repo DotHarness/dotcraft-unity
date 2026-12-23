@@ -100,7 +100,7 @@ internal static class AttachStorage
         hash.AppendData(File.ReadAllBytes(nativePath));
         var assembly = typeof(UnityAttachService).Assembly;
         foreach (var name in assembly.GetManifestResourceNames().Where(n => n.EndsWith(".cs", StringComparison.Ordinal)
-            || runtime == AttachRuntime.CoreClr && n == AttachPayloadBuilder.DependencyResource).Order(StringComparer.Ordinal))
+            || n == AttachPayloadBuilder.DependencyResource).Order(StringComparer.Ordinal))
         {
             using var resource = assembly.GetManifestResourceStream(name)!;
             using var memory = new MemoryStream();

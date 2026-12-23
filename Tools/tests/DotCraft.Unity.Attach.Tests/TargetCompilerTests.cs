@@ -16,6 +16,8 @@ public sealed class TargetCompilerTests : IDisposable
             public static class Probe {
             #if DOTCRAFT_CORECLR
                 public const int Value = 2;
+            #elif DOTCRAFT_ENTITY_ID
+                public const int Value = 3;
             #else
                 public const int Value = 1;
             #endif
@@ -23,10 +25,12 @@ public sealed class TargetCompilerTests : IDisposable
             """);
         var references = new[] { typeof(object).Assembly.Location };
         var mono = TargetCompiler.Compile(source, references, root);
+        var monoEntity = TargetCompiler.Compile(source, references, root, entityIds: true);
         var coreClr = TargetCompiler.Compile(source, references, root, runtime: AttachRuntime.CoreClr);
         var bootstrap = TargetCompiler.Compile(source, references, root, "Bootstrap_", runtime: AttachRuntime.CoreClr);
 
         Assert.Equal(1, ReadMarker(mono));
+        Assert.Equal(3, ReadMarker(monoEntity));
         Assert.Equal(2, ReadMarker(coreClr));
         Assert.Equal(Path.GetFileNameWithoutExtension(bootstrap), AssemblyName.GetAssemblyName(bootstrap).Name);
     }
@@ -110,6 +114,17 @@ public sealed class TargetCompilerTests : IDisposable
 
         Assert.Equal(new[] { bridge, unity }, AttachPayloadBuilder.SnippetReferences(
             root, AttachRuntime.Mono, new[] { bridge, unity, stale, snippet }, bridge));
+    }
+
+    [Fact]
+    public void MonoPrefersTheEditorJsonLibraryAndOtherwiseUsesTheBundledCopy()
+    {
+        var data = Path.Combine(root, "Data");
+        var bundled = AttachPayloadBuilder.ExtractNewtonsoft(root);
+        Assert.Equal(bundled, AttachPayloadBuilder.MonoNewtonsoft(data, root));
+
+        var editorJson = CopyTo(Path.Combine(data, "Managed"), bundled);
+        Assert.Equal(editorJson, AttachPayloadBuilder.MonoNewtonsoft(data, root));
     }
 
     [Fact]

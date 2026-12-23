@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
 using Microsoft.CodeAnalysis.CSharp;
@@ -23,13 +24,18 @@ internal static class AttachPayloadBuilder
         if (runtime == AttachRuntime.Mono)
         {
             var mono = Path.Combine(data, "MonoBleedingEdge", "lib", "mono", "unityjit-win32");
+            var version = FileVersionInfo.GetVersionInfo(Path.Combine(editorDirectory, "Unity.exe"));
+            var entityIds = (version.FileMajorPart, version.FileMinorPart).CompareTo((6000, 7)) >= 0;
+            var monoJson = MonoNewtonsoft(data, cacheRoot);
             var references = Directory.GetFiles(Path.Combine(data, "Managed", "UnityEngine"), "*.dll")
                 .Concat(new[] { "mscorlib.dll", "System.dll", "System.Core.dll" }.Select(name => Path.Combine(mono, name)))
-                .Append(Path.Combine(data, "Managed", "Newtonsoft.Json.dll"))
+                .Append(monoJson)
                 .Concat(Directory.GetFiles(Path.Combine(mono, "Facades"), "*.dll"));
+            // Editors can prepare the same runtime concurrently with different JSON paths.
+            bridgeSources = Path.Combine(sources, Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(monoJson))));
             ExtractSources(bridgeSources, PayloadResources);
-            WriteRuntimeIdentity(bridgeSources, runtimeIdentity);
-            return new(TargetCompiler.Compile(bridgeSources, references, cache), null, null);
+            WriteRuntimeIdentity(bridgeSources, runtimeIdentity, monoJson);
+            return new(TargetCompiler.Compile(bridgeSources, references, cache, entityIds: entityIds), null, null);
         }
 
         var platformReferences = CoreClrReferencePack(editorDirectory);
@@ -149,18 +155,25 @@ internal static class AttachPayloadBuilder
         }
     }
 
-    private static void WriteRuntimeIdentity(string directory, string identity)
+    internal static string MonoNewtonsoft(string data, string cacheRoot)
+    {
+        var path = Path.Combine(data, "Managed", "Newtonsoft.Json.dll");
+        return File.Exists(path) ? path : ExtractNewtonsoft(cacheRoot);
+    }
+
+    private static void WriteRuntimeIdentity(string directory, string identity, string? monoJson = null)
     {
         var value = SymbolDisplay.FormatLiteral(identity, quote: true);
         var version = SymbolDisplay.FormatLiteral(AttachStorage.ProductVersion, quote: true);
+        var json = monoJson == null ? "null" : SymbolDisplay.FormatLiteral(monoJson, quote: true);
         AttachStorage.WriteSource(Path.Combine(directory, "RuntimeIdentity.cs"),
-            $"namespace DotCraft.Unity {{ internal static class RuntimeIdentity {{ public const string Value = {value}; public const string Version = {version}; }} }}");
+            $"namespace DotCraft.Unity {{ internal static class RuntimeIdentity {{ public const string Value = {value}; public const string Version = {version}; public const string MonoJson = {json}; }} }}");
     }
 
     internal static string ExtractNewtonsoft(string cacheRoot)
     {
         using var resource = Resources.GetManifestResourceStream(DependencyResource)
-            ?? throw new UnityTargetException("UnityAttachDependencyMissing", "The Attach distribution has no CoreCLR Newtonsoft.Json asset.");
+            ?? throw new UnityTargetException("UnityAttachDependencyMissing", "The Attach distribution has no Newtonsoft.Json asset.");
         using var buffer = new MemoryStream();
         resource.CopyTo(buffer);
         var bytes = buffer.ToArray();

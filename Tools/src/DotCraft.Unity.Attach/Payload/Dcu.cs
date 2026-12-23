@@ -98,7 +98,7 @@ namespace DotCraft.Unity
                 .Where(c => c != null && !EditorUtility.IsPersistent(c) && c.gameObject.scene.IsValid())
                 .OrderBy(c => c.gameObject.scene.path, StringComparer.Ordinal)
                 .ThenBy(c => TransformPath(c.transform), StringComparer.Ordinal)
-#if DOTCRAFT_CORECLR
+#if DOTCRAFT_ENTITY_ID
                 .ThenBy(c => c.GetEntityId())
 #else
                 .ThenBy(c => c.GetInstanceID())
@@ -108,7 +108,7 @@ namespace DotCraft.Unity
 
         private static UObject[] FindComponentObjects(Type componentType, bool includeInactive)
         {
-#if DOTCRAFT_CORECLR
+#if DOTCRAFT_ENTITY_ID
             return UObject.FindObjectsByType(componentType,
                 includeInactive ? FindObjectsInactive.Include : FindObjectsInactive.Exclude);
 #elif UNITY_6000_0_OR_NEWER

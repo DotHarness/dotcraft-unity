@@ -4,7 +4,7 @@
 | --- | --- |
 | Version | 0.2.0 |
 | Status | Living |
-| Date | 2026-12-02 |
+| Date | 2026-12-23 |
 
 This specification defines the architecture and runtime invariants shared by the
 DotCraft Unity integrations. It covers connection, execution, cancellation and
@@ -99,9 +99,13 @@ an expired execution ID returns `lost` and never starts the work again.
 The Attach host compiles each snippet with a fully qualified entry type and sends
 that type with the assembly path. The payload loads exactly that type and invokes
 its public static `Run` method. It must not scan the assembly or fall back to a
-hard-coded type name. A returned Unity object carries the selected runtime's object
-identifier: Mono reports a numeric `instanceId`, and CoreCLR reports `entityId` as a
-decimal string to preserve its full precision.
+hard-coded type name. Unity 6.7 and later report `entityId` as a decimal string to
+preserve its full precision on Mono as well as CoreCLR. Earlier Mono Editors retain
+the numeric `instanceId` contract.
+
+Mono uses the Editor's managed JSON library when available. Otherwise Attach provides
+its own offline dependency for compilation and startup, without requiring a project
+package or an Editor installation change.
 
 The CLI and MCP server await normal calls rather than creating an independent job
 broker. The native DotCraft plugin may return an execution ID and use

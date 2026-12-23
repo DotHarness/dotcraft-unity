@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using UnityEditor;
 using UnityEngine;
-using System.IO;
 using System.Runtime.InteropServices;
 
 namespace DotCraft.Unity
@@ -20,8 +19,7 @@ namespace DotCraft.Unity
             {
                 Interlocked.Exchange(ref pending, 0);
                 EditorApplication.update -= callback;
-                System.Reflection.Assembly.LoadFrom(Path.GetFullPath(Path.Combine(
-                    Path.GetDirectoryName(typeof(EditorApplication).Assembly.Location), "../Newtonsoft.Json.dll")));
+                System.Reflection.Assembly.LoadFrom(RuntimeIdentity.MonoJson);
                 Bridge.Start(evidencePath, bootstrapThread, GetCurrentThreadId());
             };
             EditorApplication.CallbackFunction previous;

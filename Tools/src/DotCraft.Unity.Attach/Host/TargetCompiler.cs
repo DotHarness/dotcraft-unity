@@ -8,14 +8,14 @@ namespace DotCraft.Unity;
 internal static class TargetCompiler
 {
     public static string Compile(string sourcePath, IEnumerable<string> references, string cache, string prefix = "Attach_",
-        string generation = "", AttachRuntime runtime = AttachRuntime.Mono)
+        string generation = "", AttachRuntime runtime = AttachRuntime.Mono, bool entityIds = false)
     {
         var paths = references.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         var sourcePaths = Directory.Exists(sourcePath)
             ? Directory.GetFiles(sourcePath, "*.cs").Order(StringComparer.Ordinal).ToArray()
             : new[] { sourcePath };
         var sources = sourcePaths.Select(File.ReadAllText).ToArray();
-        var identity = $"CSharp9|Debug|{runtime}|{prefix}|{generation}\n" +
+        var identity = $"CSharp9|Debug|{runtime}|{entityIds}|{prefix}|{generation}\n" +
             string.Join('\n', sources.Select(source => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))))) + "\n" +
             string.Join('\n', paths.Select(FingerprintReference));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
@@ -23,7 +23,8 @@ internal static class TargetCompiler
         var output = Path.Combine(cache, prefix + hash + ".dll");
         if (File.Exists(output)) return output;
         var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp9);
-        if (runtime == AttachRuntime.CoreClr) parseOptions = parseOptions.WithPreprocessorSymbols("DOTCRAFT_CORECLR");
+        if (runtime == AttachRuntime.CoreClr) parseOptions = parseOptions.WithPreprocessorSymbols("DOTCRAFT_CORECLR", "DOTCRAFT_ENTITY_ID");
+        else if (entityIds) parseOptions = parseOptions.WithPreprocessorSymbols("DOTCRAFT_ENTITY_ID");
         var compilation = CSharpCompilation.Create(prefix + hash,
             sources.Select((source, index) => CSharpSyntaxTree.ParseText(source, parseOptions, sourcePaths[index])),
             paths.Select(p => MetadataReference.CreateFromFile(p)),

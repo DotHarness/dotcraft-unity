@@ -107,7 +107,7 @@ namespace DotCraft.Unity
             writer.WriteStartObject();
             Write(writer, "type", value.GetType().FullName);
             Write(writer, "name", value.name);
-#if DOTCRAFT_CORECLR
+#if DOTCRAFT_ENTITY_ID
             Write(writer, "entityId", EntityId.ToULong(value.GetEntityId()).ToString(System.Globalization.CultureInfo.InvariantCulture));
 #else
             Write(writer, "instanceId", value.GetInstanceID());
