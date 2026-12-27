@@ -49,6 +49,39 @@ public sealed class TargetCompilerTests : IDisposable
     }
 
     [Fact]
+    public void SnippetsObserveReplacedAndRemovedReferences()
+    {
+        var core = typeof(object).Assembly.Location;
+        var dependency = Path.Combine(root, "Library.cs");
+        var library = Path.Combine(root, "Library.dll");
+        var source = Path.Combine(root, "Probe.cs");
+        File.WriteAllText(source, "public static class Probe { public const int Value = Library.Number; }");
+        using var compiler = new SnippetReferenceCache();
+
+        void Publish(int number)
+        {
+            File.WriteAllText(dependency, $"public static class Library {{ public const int Number = {number}; }}");
+            File.Copy(TargetCompiler.Compile(dependency, [core], root), library, overwrite: true);
+        }
+
+        string Compile() => compiler.Compile(source, [core, library], root, "domain", AttachRuntime.CoreClr,
+            TestContext.Current.CancellationToken);
+
+        Publish(1);
+        var timestamp = File.GetLastWriteTimeUtc(library);
+        var size = new FileInfo(library).Length;
+        Assert.Equal(1, ReadMarker(Compile()));
+
+        Publish(2);
+        File.SetLastWriteTimeUtc(library, timestamp);
+        Assert.Equal(size, new FileInfo(library).Length);
+        Assert.Equal(2, ReadMarker(Compile()));
+
+        File.Delete(library);
+        Assert.Contains("CS0103", Assert.Throws<InvalidOperationException>(() => Compile()).Message);
+    }
+
+    [Fact]
     public void CoreClrUsesTheNewestCompleteTargetRefPack()
     {
         CreateReferencePack("10.0.9");

@@ -98,7 +98,8 @@ internal static class BridgeClient
     }
 
     public static async Task<PreparedExecution> Prepare(string connectionPath, string code, string cacheRoot,
-        string editorDirectory, AttachRuntime runtime, AttachAttempt attempt, CancellationToken cancellationToken)
+        string editorDirectory, AttachRuntime runtime, SnippetReferenceCache compiler, AttachAttempt attempt,
+        CancellationToken cancellationToken)
     {
         var metadata = await Call(connectionPath, "metadata", cancellationToken: cancellationToken);
         if (metadata["state"]!.GetValue<string>() != "completed")
@@ -116,8 +117,7 @@ internal static class BridgeClient
         try
         {
             var generation = metadata["generation"]!.GetValue<string>();
-            cancellationToken.ThrowIfCancellationRequested();
-            var assembly = TargetCompiler.Compile(source, references, Path.Combine(cacheRoot, "cache"), "Snippet_", generation, runtime);
+            var assembly = compiler.Compile(source, references, Path.Combine(cacheRoot, "cache"), generation, runtime, cancellationToken);
             assembly = AttachStorage.ResolveFile(assembly, "snippet", attempt);
             if (runtime == AttachRuntime.Mono) AttachStorage.ValidateMonoPath(assembly, "snippet");
             return new PreparedExecution(

@@ -10,14 +10,24 @@ internal static class TargetCompiler
     public static string Compile(string sourcePath, IEnumerable<string> references, string cache, string prefix = "Attach_",
         string generation = "", AttachRuntime runtime = AttachRuntime.Mono, bool entityIds = false)
     {
-        var paths = references.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+        var paths = ReferencePaths(references);
+        return Emit(sourcePath, cache, prefix, generation, runtime, entityIds,
+            paths.Select(FingerprintReference), paths.Select(path => MetadataReference.CreateFromFile(path)));
+    }
+
+    internal static string[] ReferencePaths(IEnumerable<string> references) =>
+        references.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
+
+    internal static string Emit(string sourcePath, string cache, string prefix, string generation,
+        AttachRuntime runtime, bool entityIds, IEnumerable<string> fingerprints, IEnumerable<MetadataReference> references)
+    {
         var sourcePaths = Directory.Exists(sourcePath)
             ? Directory.GetFiles(sourcePath, "*.cs").Order(StringComparer.Ordinal).ToArray()
             : new[] { sourcePath };
         var sources = sourcePaths.Select(File.ReadAllText).ToArray();
         var identity = $"CSharp9|Debug|{runtime}|{entityIds}|{prefix}|{generation}\n" +
             string.Join('\n', sources.Select(source => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))))) + "\n" +
-            string.Join('\n', paths.Select(FingerprintReference));
+            string.Join('\n', fingerprints);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
         Directory.CreateDirectory(cache);
         var output = Path.Combine(cache, prefix + hash + ".dll");
@@ -27,7 +37,7 @@ internal static class TargetCompiler
         else if (entityIds) parseOptions = parseOptions.WithPreprocessorSymbols("DOTCRAFT_ENTITY_ID");
         var compilation = CSharpCompilation.Create(prefix + hash,
             sources.Select((source, index) => CSharpSyntaxTree.ParseText(source, parseOptions, sourcePaths[index])),
-            paths.Select(p => MetadataReference.CreateFromFile(p)),
+            references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Debug));
         using var stream = new MemoryStream();
         var result = compilation.Emit(stream);
@@ -42,6 +52,9 @@ internal static class TargetCompiler
     private static string FingerprintReference(string path)
     {
         using var reference = File.OpenRead(path);
-        return path + "|" + Convert.ToHexString(SHA256.HashData(reference));
+        return Fingerprint(path, reference);
     }
+
+    internal static string Fingerprint(string path, Stream reference) =>
+        path + "|" + Convert.ToHexString(SHA256.HashData(reference));
 }

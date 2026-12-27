@@ -8,7 +8,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
 {
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly ConcurrentDictionary<TargetIdentity, byte> owned = new();
+    private readonly ConcurrentDictionary<TargetIdentity, SnippetReferenceCache> owned = new();
     private readonly ConcurrentDictionary<string, TargetIdentity> selected = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ExecutionHandle> executions = new(StringComparer.Ordinal);
     private readonly EditorStateFiles stateFiles = new();
@@ -244,8 +244,10 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
         var target = RequireTarget(threadId);
         var (_, runtime, editorDirectory) = await ConnectTarget(threadId, null, cancellationToken);
         var connection = AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc);
+        if (!owned.TryGetValue(target, out var compiler))
+            throw new UnityTargetException("UnityTargetUnavailable", "The selected Unity Editor was disconnected.");
         var prepared = await BridgeClient.Prepare(connection, code, CacheRoot, editorDirectory, runtime,
-            new AttachAttempt(target.Pid), cancellationToken);
+            compiler, new AttachAttempt(target.Pid), cancellationToken);
         var handle = new ExecutionHandle(
             prepared.ExecutionId,
             threadId,
@@ -424,13 +426,20 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     /// <summary>Releases this task selection without stopping other clients.</summary>
     public async Task<JsonObject> Disconnect(string threadId)
     {
-        var target = RequireTarget(threadId);
-        selected.TryRemove(threadId, out _);
-        if (selected.Values.Contains(target))
-            return new JsonObject { ["state"] = "completed", ["result"] = "detached" };
-        var result = await BridgeClient.Call(AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc), "detach", clientId: clientId);
-        if (result["state"]?.GetValue<string>() == "completed") owned.TryRemove(target, out _);
-        return result;
+        await gate.WaitAsync();
+        try
+        {
+            var target = RequireTarget(threadId);
+            selected.TryRemove(threadId, out _);
+            if (selected.Values.Contains(target))
+                return new JsonObject { ["state"] = "completed", ["result"] = "detached" };
+            if (owned.TryGetValue(target, out var compiler)) compiler.Clear();
+            var result = await BridgeClient.Call(AttachStorage.Connection(CacheRoot, target.Pid, target.StartedUtc), "detach", clientId: clientId);
+            if (result["state"]?.GetValue<string>() == "completed" && owned.TryRemove(target, out var removed))
+                removed.Dispose();
+            return result;
+        }
+        finally { gate.Release(); }
     }
 
     private static Process GetUnityProcess(int pid)
@@ -474,8 +483,11 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             var lease = await BridgeClient.Call(path, "lease", expectedGeneration: generation, clientId: clientId,
                 cancellationToken: cancellationToken);
             if (lease["state"]?.GetValue<string>() != "completed") return false;
+            var switching = selected.TryGetValue(threadId, out var previous) && previous != identity;
+            owned.GetOrAdd(identity, static _ => new SnippetReferenceCache()).SelectGeneration(generation);
             selected[threadId] = identity;
-            owned.TryAdd(identity, 0);
+            if (switching && !selected.Values.Contains(previous) && owned.TryGetValue(previous, out var compiler))
+                compiler.Clear();
             return true;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or System.Net.Sockets.SocketException or TimeoutException)
@@ -555,6 +567,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     {
         foreach (var pair in selected.Where(pair => pair.Value == identity))
             selected.TryRemove(pair);
+        if (owned.TryRemove(identity, out var compiler)) compiler.Dispose();
     }
 
     /// <summary>Releases this client from its connected bridges without reconnecting during cleanup.</summary>
@@ -571,6 +584,8 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
                 catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException
                     or ArgumentException or TimeoutException or System.Net.Sockets.SocketException) { }
             }));
+            foreach (var compiler in owned.Values) compiler.Dispose();
+            owned.Clear();
             var activeBackgroundOwners = RunningBackgroundOwnerThreadIds();
             selected.Clear();
             executions.Clear();

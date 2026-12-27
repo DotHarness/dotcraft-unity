@@ -43,10 +43,13 @@ public sealed class AttachContractTests : IDisposable
         var source = Path.Combine(root, "snippet.cs");
         File.WriteAllText(source, "public class Snippet { public static int Run() { return 42; } }");
         var references = new[] { typeof(object).Assembly.Location };
-        var first = TargetCompiler.Compile(source, references, root, "Snippet_", "old-domain");
-        var second = TargetCompiler.Compile(source, references, root, "Snippet_", "new-domain");
-        Assert.NotEqual(first, second);
-        Assert.Equal(first, TargetCompiler.Compile(source, references, root, "Snippet_", "old-domain"));
+        using var compiler = new SnippetReferenceCache();
+        string Compile(string generation) => compiler.Compile(source, references, root, generation, AttachRuntime.Mono,
+            TestContext.Current.CancellationToken);
+
+        var first = Compile("old-domain");
+        Assert.NotEqual(first, Compile("new-domain"));
+        Assert.Equal(first, Compile("old-domain"));
     }
 
     [Fact]

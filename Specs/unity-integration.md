@@ -103,6 +103,12 @@ hard-coded type name. Unity 6.7 and later report `entityId` as a decimal string 
 preserve its full precision on Mono as well as CoreCLR. Earlier Mono Editors retain
 the numeric `instanceId` contract.
 
+Snippet compilation reuses fingerprints and Roslyn metadata for unchanged
+references within one Editor process and bridge generation. The cache must not
+lock files or change the content-based output identity. Release metadata when
+references change or disappear, after one idle minute, on generation change or
+when the last task leaves the Editor, without forcing garbage collection.
+
 Mono uses the Editor's managed JSON library when available. Otherwise Attach provides
 its own offline dependency for compilation and startup, without requiring a project
 package or an Editor installation change.
