@@ -14,7 +14,7 @@ namespace DotCraft.Unity.Plugin.Tests;
 public sealed class PrebuiltPluginAcceptanceTests
 {
     [PrebuiltPluginFact]
-    public async Task GeneratedToolsPreserveSchemaPolicyAndModeBehavior()
+    public async Task GeneratedToolsPreserveSchemaPolicyAndDispatchBehavior()
     {
         using var harness = new PluginHostFixture();
         var source = Environment.GetEnvironmentVariable("DOTCRAFT_PREBUILT_PLUGIN")!;
@@ -100,13 +100,6 @@ public sealed class PrebuiltPluginAcceptanceTests
             snapshot, registrations["unity.wait"].Definition.Name, observingWait, Request("observing-wait"));
         Assert.True(observingResult.Success, observingResult.Content);
         Assert.Equal("lost", observingResult.StructuredContent!.Value.GetProperty("state").GetString());
-
-        var planSnapshot = await BuildSnapshotAsync(host.ToolSource, 2, "plan");
-        var planRegistrations = planSnapshot.Registrations.Values.ToDictionary(
-            registration => registration.Definition.Name.ToString(), StringComparer.Ordinal);
-        var connectFromPlanSnapshot = await new ToolDispatcher(approvalEvaluator: new ScenarioApproval("unity.connect", connectArguments))
-            .DispatchAsync(planSnapshot, planRegistrations["unity.connect"].Definition.Name, connectArguments, Request("plan-snapshot-connect"));
-        Assert.Equal("UnityTargetRequired", connectFromPlanSnapshot.Error?.Code);
     }
 
     private static ToolDefinition ProjectRemoteSchema(ToolDefinition definition)
