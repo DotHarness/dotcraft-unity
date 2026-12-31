@@ -44,18 +44,6 @@ irm https://github.com/DotHarness/dotcraft-unity/releases/latest/download/instal
 
 ![C# 自动化如何与 Unity Editor 协作](./Documentations/csharp-automation-how-it-works.svg)
 
-## 本地存储
-
-在 Windows 上，CLI、MCP 服务器和插件默认共用 `%LOCALAPPDATA%\dotcraft-unity`。启动前设置 `DOTCRAFT_UNITY_HOME` 可更改目录。例如，在 GitHub Actions 的 PowerShell 步骤中使用当前任务的临时目录：
-
-```powershell
-$env:DOTCRAFT_UNITY_HOME = Join-Path $env:RUNNER_TEMP 'dcu'
-```
-
-使用 Mono 时，请选择较短的本地私有路径。连接同一个 Editor 的所有客户端都要使用相同的路径，独立的 CI 任务则应使用各自的路径。
-
-工具将编译后的代码片段存放在 `cache`，共享组件存放在 `runtime`，连接文件存放在 `sessions`。Editor 已退出且相关文件连续 24 小时没有更新时，后续连接会尝试清理该 Editor 的代码片段缓存和会话文件。
-
 ## License
 
 [Apache License 2.0](./LICENSE)

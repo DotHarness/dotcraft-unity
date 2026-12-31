@@ -44,18 +44,6 @@ Open your project in Unity, then tell your agent what you want, for example:
 
 ![How C# automation works with Unity Editor](./Documentations/csharp-automation-how-it-works.svg)
 
-## Local storage
-
-On Windows the CLI, MCP server and plugin share `%LOCALAPPDATA%\dotcraft-unity`. Set `DOTCRAFT_UNITY_HOME` before startup to override it. For example, in a GitHub Actions PowerShell step:
-
-```powershell
-$env:DOTCRAFT_UNITY_HOME = Join-Path $env:RUNNER_TEMP 'dcu'
-```
-
-Use a short, private local path for Mono. Use the same path for every client connecting to the same Editor, and separate paths for independent CI jobs.
-
-The tool keeps compiled snippets in `cache`, shared components in `runtime` and connection files in `sessions`. Once an Editor has exited and its files have been idle for 24 hours, a later connection can remove its cached snippets and session files.
-
 ## License
 
 [Apache License 2.0](./LICENSE)
