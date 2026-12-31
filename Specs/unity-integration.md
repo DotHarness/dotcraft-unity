@@ -4,7 +4,7 @@
 | --- | --- |
 | Version | 0.2.0 |
 | Status | Living |
-| Date | 2026-12-23 |
+| Date | 2026-12-31 |
 
 This specification defines the architecture and runtime invariants shared by the
 DotCraft Unity integrations. It covers connection, execution, cancellation and
@@ -69,6 +69,33 @@ assembly load context. The bridge and compiled snippets use the target Editor's
 references and the same dependency identities, so execution can use current project
 types. Discovery and startup do not load a second copy of an already compatible
 dependency into that context.
+
+## Local storage
+
+The standalone CLI, MCP server and native plugin use the same Attach home.
+On Windows it defaults to `%LOCALAPPDATA%\dotcraft-unity`. A nonblank
+`DOTCRAFT_UNITY_HOME` replaces the whole root, resolved once when the client is
+created. Use one short, private local path for all clients of an Editor. Resolve
+physical paths before dispatch and keep Mono paths below 260 characters,
+including temporary session suffixes. Discovery and status never create or
+collect files.
+
+- `runtime` holds the shared native bootstrap, dependencies, payload sources and
+  compiled bridge and initializer. These are not subject to automatic cleanup.
+- `sessions/<pid>-<startUtcTicks>.json` and its sidecars belong to one Editor
+  process. The exclusive attach lock also identifies that process's storage.
+- `cache/<pid>-<startUtcTicks>` holds compiled snippets and transient source.
+  The bridge generation remains part of the content key. Temporary source names
+  must not prevent reuse within a generation.
+
+On a writable connection attempt, at most hourly per client, Attach may reclaim
+a session and its compiled snippets after 24 hours of inactivity. It requires
+positive evidence that the PID is absent or has a different start time and
+exclusive, nonblocking acquisition of the existing session lock. Age, disconnect,
+reload and a missing handshake alone never establish expiry. Skip uncertain,
+busy or redirected entries. Delete only known session files and generated
+snippet DLLs in the matching directory, never recursively. Leave unrelated files
+alone. Cleanup is best effort and must not prevent connection.
 
 ## Execution and result semantics
 

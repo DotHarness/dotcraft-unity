@@ -110,7 +110,19 @@ internal static class AttachStorage
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DotCraft.Unity", "attach");
+    internal static string DefaultRoot
+    {
+        get
+        {
+            var home = Environment.GetEnvironmentVariable("DOTCRAFT_UNITY_HOME");
+            return string.IsNullOrWhiteSpace(home)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dotcraft-unity")
+                : Path.GetFullPath(home);
+        }
+    }
+
+    internal static string SnippetDirectory(string root, string connectionPath) =>
+        Path.Combine(root, "cache", Path.GetFileNameWithoutExtension(connectionPath));
 
     internal static string ExtractNative(string root)
     {
@@ -119,7 +131,7 @@ internal static class AttachStorage
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
         var bytes = buffer.ToArray();
-        var directory = Path.Combine(root, "native", Convert.ToHexString(SHA256.HashData(bytes)));
+        var directory = Path.Combine(root, "runtime", Convert.ToHexString(SHA256.HashData(bytes)));
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, "DotCraft.Unity.Native.dll");
         if (!File.Exists(path))

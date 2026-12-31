@@ -53,6 +53,43 @@ public sealed class AttachContractTests : IDisposable
     }
 
     [Fact]
+    public async Task PreparingTheSameSnippetReusesOneAssemblyInTheEditorCache()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var connection = WriteConnection(listener);
+        var stub = Path.Combine(root, "Stub.cs");
+        File.WriteAllText(stub, """
+            namespace UnityEngine { public class Object {} }
+            namespace UnityEditor { public class Editor {} }
+            namespace DotCraft.Unity { public class UnityExecutionContext {} }
+            """);
+        var bridge = TargetCompiler.Compile(stub, [typeof(object).Assembly.Location], root);
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Append(typeof(JObject).Assembly.Location).Append(bridge);
+        var metadata = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            state = "completed", generation = "current", result = new { project = root, bridge, references }
+        });
+
+        async Task<PreparedExecution> Prepare()
+        {
+            using var compiler = new SnippetReferenceCache();
+            var server = Respond(listener, metadata);
+            var result = await BridgeClient.Prepare(connection, "return 42;", root, root, AttachRuntime.Mono,
+                compiler, new AttachAttempt(Environment.ProcessId), TestContext.Current.CancellationToken);
+            await server;
+            return result;
+        }
+
+        var first = await Prepare();
+        var second = await Prepare();
+        Assert.NotEqual(first.ExecutionId, second.ExecutionId);
+        Assert.Equal(first.AssemblyPath, second.AssemblyPath);
+        Assert.Single(Directory.GetFiles(AttachStorage.SnippetDirectory(root, connection)));
+    }
+
+    [Fact]
     public async Task GeneratedSnippetCanBeLoadedThroughItsDeclaredEntryType()
     {
         const string entryType = "DotCraft.Unity.Execution.Generated.Snippet";

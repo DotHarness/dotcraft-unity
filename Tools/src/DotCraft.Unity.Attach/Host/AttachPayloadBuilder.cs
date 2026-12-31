@@ -17,8 +17,8 @@ internal static class AttachPayloadBuilder
     internal static AttachPayloadFiles Prepare(string editorDirectory, AttachRuntime runtime, string runtimeIdentity, string cacheRoot)
     {
         var data = Path.Combine(editorDirectory, "Data");
-        var cache = Path.Combine(cacheRoot, "cache");
-        var sources = Path.Combine(cacheRoot, "payload", runtimeIdentity, runtime.ToString());
+        var cache = Path.Combine(cacheRoot, "runtime");
+        var sources = Path.Combine(cache, "src", runtimeIdentity, runtime.ToString());
         var bridgeSources = Path.Combine(sources, "bridge");
 
         if (runtime == AttachRuntime.Mono)
@@ -177,7 +177,7 @@ internal static class AttachPayloadBuilder
         using var buffer = new MemoryStream();
         resource.CopyTo(buffer);
         var bytes = buffer.ToArray();
-        var directory = Path.Combine(cacheRoot, "dependencies", Convert.ToHexString(SHA256.HashData(bytes)));
+        var directory = Path.Combine(cacheRoot, "runtime", Convert.ToHexString(SHA256.HashData(bytes)));
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, "Newtonsoft.Json.dll");
         if (File.Exists(path)) return path;

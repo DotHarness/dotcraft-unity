@@ -7,9 +7,9 @@ internal static class LifecycleBoundaryAcceptance
     public static async Task Run(UnityAttachService parent, int pid, string project, string evidencePath, JsonObject evidence)
     {
         using var editor = Process.GetProcessById(pid);
-        var sessionName = $"{pid}-{editor.StartTime.ToUniversalTime().Ticks}.json";
-        var stableRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DotCraft.Unity", "attach");
-        var stableSession = Path.Combine(stableRoot, "sessions", sessionName);
+        var stableRoot = AttachStorage.DefaultRoot;
+        var stableSession = AttachStorage.Connection(stableRoot, pid, editor.StartTime.ToUniversalTime());
+        var sessionName = Path.GetFileName(stableSession);
         var temporaryRoot = Path.Combine(Path.GetDirectoryName(evidencePath)!, "unknown-bootstrap-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(temporaryRoot, "sessions"));
         var journal = Path.Combine(temporaryRoot, "sessions", sessionName + ".bootstrap");
@@ -24,7 +24,7 @@ internal static class LifecycleBoundaryAcceptance
                 try { await fresh.Connect("unknown-journal", pid); throw new Exception("Unknown bootstrap was accepted."); }
                 catch (InvalidOperationException error) when (error.Message.Contains("outcome is unknown", StringComparison.Ordinal)) { }
                 Require(File.ReadAllText(journal) == unknown && File.GetLastWriteTimeUtc(journal) == writtenUtc, "Unknown dispatch journal was rewritten.");
-                Require(!File.Exists(Path.Combine(temporaryRoot, "sessions", sessionName)) && !Directory.Exists(Path.Combine(temporaryRoot, "payload")), "Unknown bootstrap dispatched new work.");
+                Require(!File.Exists(Path.Combine(temporaryRoot, "sessions", sessionName)) && !Directory.Exists(Path.Combine(temporaryRoot, "runtime", "src")), "Unknown bootstrap dispatched new work.");
             }
             evidence["persistedUnknownBootstrapNoReplay"] = true;
         }

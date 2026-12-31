@@ -18,6 +18,7 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
     private string? extractedNative;
     private string CacheRoot => resolvedCacheRoot ?? cacheRoot;
     private string? resolvedCacheRoot;
+    private DateTime nextCleanupUtc;
     private string NativeBootstrapPath => extractedNative ??=
         string.IsNullOrEmpty(nativeBootstrapPath) ? AttachStorage.ExtractNative(CacheRoot) : nativeBootstrapPath;
     private string RuntimeIdentity(AttachRuntime runtime)
@@ -83,10 +84,17 @@ public sealed class UnityAttachService(string cacheRoot, string nativeBootstrapP
             if (runtime == AttachRuntime.Mono)
             {
                 AttachStorage.ValidateMonoPath(path, "session and temporary state", ".bootstrap".Length + 33);
-                AttachStorage.ValidateMonoPath(Path.Combine(CacheRoot, "cache", "Snippet_" + new string('0', 64) + ".dll"), "compiled assembly");
+                var snippets = AttachStorage.SnippetDirectory(CacheRoot, path);
+                AttachStorage.ValidateMonoPath(Path.Combine(snippets, "Snippet_" + new string('0', 64) + ".dll"), "compiled assembly");
             }
             var logicalConnection = AttachStorage.Connection(cacheRoot, pid, identity.StartedUtc);
             AttachStorage.CheckStateAliases(logicalConnection, path, attempt);
+            var now = DateTime.UtcNow;
+            if (now >= nextCleanupUtc)
+            {
+                nextCleanupUtc = now.AddHours(1);
+                AttachCleanup.Collect(CacheRoot, now);
+            }
             using var processLock = await AttachStorage.Lock(path, cancellationToken);
             var journal = path + ".bootstrap";
             attempt.SetJournal(journal);

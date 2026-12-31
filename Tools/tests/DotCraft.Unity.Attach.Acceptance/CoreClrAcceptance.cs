@@ -71,8 +71,7 @@ internal static class CoreClrAcceptance
             await client.Disconnect(Thread);
             Require((await Execute(peer, "return 109;")).GetValue<int>() == 109, "Detaching one client affected its peer.");
             await peer.Disconnect(Thread);
-            var connection = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DotCraft.Unity", "attach", "sessions", $"{pid}-{started.ToUniversalTime().Ticks}.json");
+            var connection = AttachStorage.Connection(AttachStorage.DefaultRoot, pid, started.ToUniversalTime());
             var leases = JsonNode.Parse(File.ReadAllText(connection + ".leases"))!.AsObject();
             Require(leases.Count == 0, "The final client lease was not released.");
             evidence["multipleClientsAndFinalLease"] = true;

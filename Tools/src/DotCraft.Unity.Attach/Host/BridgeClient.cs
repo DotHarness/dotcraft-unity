@@ -107,17 +107,17 @@ internal static class BridgeClient
         var bridge = metadata["result"]!["bridge"]!.GetValue<string>();
         var references = AttachPayloadBuilder.SnippetReferences(editorDirectory, runtime,
             metadata["result"]!["references"]!.AsArray().Select(n => n!.GetValue<string>()), bridge);
-        var directory = Path.Combine(cacheRoot, "snippets");
+        var directory = AttachStorage.SnippetDirectory(cacheRoot, connectionPath);
         Directory.CreateDirectory(directory);
         var source = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".cs");
         const string className = "Snippet";
         const string generatedNamespace = "DotCraft.Unity.Execution.Generated";
         File.WriteAllText(source, SnippetSourceBuilder.Build(
-            className, code, source, true, "DotCraft.Unity", generatedNamespace));
+            className, code, "Snippet.cs", true, "DotCraft.Unity", generatedNamespace));
         try
         {
             var generation = metadata["generation"]!.GetValue<string>();
-            var assembly = compiler.Compile(source, references, Path.Combine(cacheRoot, "cache"), generation, runtime, cancellationToken);
+            var assembly = compiler.Compile(source, references, directory, generation, runtime, cancellationToken);
             assembly = AttachStorage.ResolveFile(assembly, "snippet", attempt);
             if (runtime == AttachRuntime.Mono) AttachStorage.ValidateMonoPath(assembly, "snippet");
             return new PreparedExecution(
